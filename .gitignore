@@ -1,0 +1,9 @@
+/build/
+/releases/
+/.tools/
+/.vscode/
+/.llama-vscode-todos.md
+*.exe
+*.obj
+*.res
+/bal.txt

@@ -1,0 +1,3 @@
+#include "app-resource.h"
+IDI_AUDIO_BALANCE ICON "app.ico"
+1 24 "app.manifest"

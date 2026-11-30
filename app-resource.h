@@ -1,0 +1,1 @@
+#define IDI_AUDIO_BALANCE 101
