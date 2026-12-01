@@ -16,7 +16,7 @@ Audio Balance Lock is a Windows tray utility that keeps your preferred left/righ
 
 Use **Restore Balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored** or hide the tray icon. If you hide it, run the executable again to open the menu. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at startup** before removing or moving the executable.
 
-The app scales the front left and right channels to the current Windows master volume using the saved left/right ratio. For example, a 1:2 ratio gives 40% left and 80% right at 80% master volume, then 15% left and 30% right at 30% master volume. The v1.0.0 release uses the earlier absolute channel level behavior. Builds with ratio locking are available under [GitHub Actions](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml).
+The app scales the front left and right channels to the current Windows master volume using the saved left/right ratio. For example, a 1:2 ratio gives 40% left and 80% right at 80% master volume, then 15% left and 30% right at 30% master volume. Builds with ratio locking are available under [GitHub Actions](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml).
 
 The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the XAML edition follows changes to the default output. In the native Win32 edition, reselect the output or restart the app after changing the Windows default.
 
