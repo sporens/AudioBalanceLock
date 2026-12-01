@@ -1,0 +1,60 @@
+name: Windows build
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            triple: x86_64
+            machine: '0x8664'
+          - arch: arm64
+            triple: aarch64
+            machine: '0xAA64'
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
+      TARGET_TRIPLE: ${{ matrix.triple }}
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install LLVM-MinGW
+        shell: pwsh
+        run: |
+          $version = '20251216'
+          $name = "llvm-mingw-$version-ucrt-x86_64"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$name.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP "$name/bin")
+      - name: Build Windows executable
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path build -Force | Out-Null
+          llvm-rc.exe /FO build/app.res app.rc
+          $compiler = "$env:TARGET_TRIPLE-w64-mingw32-clang++.exe"
+          $output = "build/AudioBalanceLock-$env:TARGET_ARCH.exe"
+          & $compiler -std=c++17 -Wall -Wextra -DUNICODE -D_UNICODE -mwindows -static -Os -DNDEBUG -s main.cpp build/app.res -o $output -lole32 -lshell32 -luuid -lcomctl32 -ladvapi32
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $output).Path)
+          $header = [BitConverter]::ToInt32($bytes, 0x3c)
+          $machine = '0x{0:X4}' -f [BitConverter]::ToUInt16($bytes, $header + 4)
+          if ($machine -ne $env:EXPECTED_MACHINE) {
+            throw "Expected $env:EXPECTED_MACHINE for $env:TARGET_ARCH, got $machine"
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AudioBalanceLock-${{ matrix.arch }}
+          path: build/AudioBalanceLock-${{ matrix.arch }}.exe
+          if-no-files-found: error
