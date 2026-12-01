@@ -72,8 +72,19 @@ bool SetBalanceLevels(IAudioEndpointVolume* volume, float left, float right) {
     return restored;
 }
 
+bool ApplyBalanceRatio(IAudioEndpointVolume* volume, float left, float right) {
+    float master = 0.0f;
+    if (!volume || FAILED(volume->GetMasterVolumeLevelScalar(&master))) return false;
+
+    // Older configurations saved absolute levels. Normalize either format
+    // before applying the ratio at the user's current master volume.
+    const float peak = (std::max)(left, right);
+    if (peak <= 0.0f) return SetBalanceLevels(volume, master, master);
+    return SetBalanceLevels(volume, master * (left / peak), master * (right / peak));
+}
+
 bool RestoreBalance() {
-    return SetBalanceLevels(g_pEndpointVolume, g_savedLeft, g_savedRight);
+    return ApplyBalanceRatio(g_pEndpointVolume, g_savedLeft, g_savedRight);
 }
 
 class VolumeCallback final : public IAudioEndpointVolumeCallback {
@@ -302,15 +313,17 @@ struct BalancePreview {
     float originalLeft = 0.0f;
     float originalRight = 0.0f;
     bool targetsLockedDevice = false;
-    bool changed = false;
+    bool adjusting = false;
+    float previewLeft = 1.0f;
+    float previewRight = 1.0f;
 };
 
 BalancePreview g_preview;
 
 void EndBalancePreview(bool restore) {
     if (!g_preview.volume) return;
-    if (restore && g_preview.changed) {
-        SetBalanceLevels(g_preview.volume, g_preview.originalLeft, g_preview.originalRight);
+    if (restore && g_preview.adjusting) {
+        ApplyBalanceRatio(g_preview.volume, g_preview.originalLeft, g_preview.originalRight);
     }
     g_preview.volume->Release();
     g_preview.endpoint->Release();
@@ -343,15 +356,19 @@ bool PrepareBalancePreview(const OutputDevice& device) {
         CoTaskMemFree(previewId);
         CoTaskMemFree(lockedId);
     }
+    if (g_preview.targetsLockedDevice && g_preview.originalLeft == 0.0f
+                                      && g_preview.originalRight == 0.0f) {
+        g_preview.originalLeft = g_savedLeft;
+        g_preview.originalRight = g_savedRight;
+    }
     return true;
 }
 
-void SliderLevels(HWND window, float& left, float& right) {
+void SliderRatio(HWND window, float& left, float& right) {
     const float position = static_cast<float>(
         SendDlgItemMessageW(window, kBalanceSlider, TBM_GETPOS, 0, 0)) / 100.0f;
-    const float level = (std::max)(g_preview.originalLeft, g_preview.originalRight);
-    left = level * (position > 0.0f ? 1.0f - position : 1.0f);
-    right = level * (position < 0.0f ? 1.0f + position : 1.0f);
+    left = position > 0.0f ? 1.0f - position : 1.0f;
+    right = position < 0.0f ? 1.0f + position : 1.0f;
 }
 
 void PreviewSliderMove(HWND window) {
@@ -359,10 +376,9 @@ void PreviewSliderMove(HWND window) {
     const auto* device = SelectedOutput(window);
     if (!device || !PrepareBalancePreview(*device)) return;
 
-    float left = 0.0f;
-    float right = 0.0f;
-    SliderLevels(window, left, right);
-    if (SetBalanceLevels(g_preview.volume, left, right)) g_preview.changed = true;
+    SliderRatio(window, g_preview.previewLeft, g_preview.previewRight);
+    g_preview.adjusting = true;
+    ApplyBalanceRatio(g_preview.volume, g_preview.previewLeft, g_preview.previewRight);
 }
 
 void PreviewOutputChanged(HWND window) {
@@ -399,7 +415,7 @@ LRESULT CALLBACK BalanceWndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lPa
                 return 0;
             }
             g_savedDeviceId = device->id;
-            SliderLevels(window, g_savedLeft, g_savedRight);
+            SliderRatio(window, g_savedLeft, g_savedRight);
             RestoreBalance();
             SaveConfig();
             EndBalancePreview(false);
@@ -639,8 +655,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     if (msg == kRestoreMessage) {
-        if (!(g_preview.changed && g_preview.targetsLockedDevice)
-            && RestoreBalance() && g_notifyOnRestore) {
+        if (g_preview.adjusting && g_preview.targetsLockedDevice) {
+            ApplyBalanceRatio(g_preview.volume, g_preview.previewLeft, g_preview.previewRight);
+        } else if (RestoreBalance() && g_notifyOnRestore) {
             ShowRestoreNotice(hwnd);
         }
         return 0;
