@@ -12,3 +12,6 @@
 *.idb
 *.nativecodeanalysis.xml
 *.sarif
+
+/ui/bin/
+/ui/obj/
