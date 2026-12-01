@@ -5,6 +5,19 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag to build (leave blank for CI only)'
+        required: false
+        type: string
+      approved_sha256_x64:
+        description: 'Independently security-reviewed x64 binary SHA-256'
+        required: false
+        type: string
+      approved_sha256_arm64:
+        description: 'Independently security-reviewed ARM64 binary SHA-256'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -29,6 +42,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          ref: ${{ inputs.release_tag || github.sha }}
       - name: Install LLVM-MinGW
         shell: pwsh
         run: |
@@ -58,3 +72,33 @@ jobs:
           name: AudioBalanceLock-${{ matrix.arch }}
           path: build/AudioBalanceLock-${{ matrix.arch }}.exe
           if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.approved_sha256_x64 != '' && inputs.approved_sha256_arm64 != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: AudioBalanceLock-*
+          merge-multiple: true
+          path: release
+      - name: Verify approved binary hashes and upload standalone executables
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          APPROVED_X64: ${{ inputs.approved_sha256_x64 }}
+          APPROVED_ARM64: ${{ inputs.approved_sha256_arm64 }}
+        run: |
+          set -euo pipefail
+          cd release
+          [[ "$APPROVED_X64" =~ ^[a-fA-F0-9]{64}$ ]]
+          [[ "$APPROVED_ARM64" =~ ^[a-fA-F0-9]{64}$ ]]
+          printf '%s  %s\n' "${APPROVED_X64,,}" AudioBalanceLock-x64.exe "${APPROVED_ARM64,,}" AudioBalanceLock-arm64.exe | sha256sum --check
+          sha256sum AudioBalanceLock-x64.exe AudioBalanceLock-arm64.exe > SHA256SUMS.txt
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO"
+          gh release upload "$RELEASE_TAG" AudioBalanceLock-x64.exe AudioBalanceLock-arm64.exe SHA256SUMS.txt --repo "$GH_REPO"
