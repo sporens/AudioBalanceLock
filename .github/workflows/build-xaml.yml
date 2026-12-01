@@ -1,0 +1,102 @@
+name: XAML Windows builds
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ui/**'
+      - 'app.rc'
+      - 'app.ico'
+      - 'app-resource.h'
+      - 'app.manifest'
+      - '.github/workflows/build-xaml.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ui/**'
+      - 'app.rc'
+      - 'app.ico'
+      - 'app-resource.h'
+      - 'app.manifest'
+      - '.github/workflows/build-xaml.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: XAML ${{ matrix.arch }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64, x86]
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up LLVM-MinGW
+        shell: pwsh
+        run: |
+          $version = '20261117'
+          $archiveName = "llvm-mingw-$version-ucrt-x86_64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP $archiveName
+          $expectedHash = '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412'
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archiveName"
+          curl.exe --fail --location --retry 3 --output $archive $url
+          if ($LASTEXITCODE) { throw 'Downloading LLVM-MinGW failed.' }
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne $expectedHash) {
+              throw 'LLVM-MinGW archive checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $toolchain = Join-Path $env:RUNNER_TEMP "llvm-mingw-$version-ucrt-x86_64/bin"
+          if (!(Test-Path -LiteralPath (Join-Path $toolchain 'llvm-rc.exe'))) {
+              throw 'LLVM-MinGW toolchain was not extracted at the expected path.'
+          }
+          "LLVM_MINGW_BIN=$toolchain" >> $env:GITHUB_ENV
+
+      - name: Build and verify both single-file editions
+        shell: pwsh
+        run: |
+          $arch = $env:TARGET_ARCH
+          $machine = @{arm64 = 0xAA64; x64 = 0x8664; x86 = 0x014C}[$arch]
+          $artifact = Join-Path $env:GITHUB_WORKSPACE "build/xaml-$arch"
+          New-Item -ItemType Directory -Path $artifact -Force | Out-Null
+          foreach ($compact in @($false, $true)) {
+              $flavor = if ($compact) { 'compact' } else { 'single' }
+              $publish = Join-Path $env:RUNNER_TEMP "publish-$arch-$flavor"
+              & ./ui/build.ps1 -Architecture $arch -FrameworkDependent:$compact -OutputDirectory $publish -ToolchainDirectory $env:LLVM_MINGW_BIN
+
+              $files = @(Get-ChildItem -LiteralPath $publish -Force)
+              if ($files.Count -ne 1 -or $files[0].Name -ne 'AudioBalanceLock.exe') {
+                  throw "Expected one executable for $arch $flavor."
+              }
+              $bytes = [IO.File]::ReadAllBytes($files[0].FullName)
+              $header = [BitConverter]::ToInt32($bytes, 0x3c)
+              if ([BitConverter]::ToUInt32($bytes, $header) -ne 0x00004550 -or
+                  [BitConverter]::ToUInt16($bytes, $header + 4) -ne $machine) {
+                  throw "Incorrect executable architecture for $arch $flavor."
+              }
+              $suffix = if ($compact) { '-Compact' } else { '' }
+              Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $artifact "AudioBalanceLock-$arch$suffix.exe")
+          }
+
+          Get-ChildItem -LiteralPath $artifact -Filter '*.exe' | Sort-Object Name | ForEach-Object {
+              "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS.txt') -Encoding ascii
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: AudioBalanceLock-XAML-${{ matrix.arch }}
+          path: build/xaml-${{ matrix.arch }}
+          if-no-files-found: error
+          compression-level: 0
