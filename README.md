@@ -2,6 +2,12 @@
 
 Audio Balance Lock is a Windows tray utility that keeps your preferred left/right audio balance on one output device. It gives you a slider in the system tray and reapplies the saved balance when Windows reports a volume change.
 
+## Why use a balance lock?
+
+Windows lets you adjust individual channel levels, but its built-in volume controls have no option to lock a preferred left/right ratio. The master volume and channel levels are separate controls for each output device. Windows, other apps, and device software can update those levels, so a manual balance adjustment can drift or be reset. The behavior can vary with the output device and its driver. [Microsoft Core Audio endpoint volume documentation](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nn-endpointvolume-iaudioendpointvolume)
+
+Audio Balance Lock saves your preferred ratio and listens for volume changes on the selected output. When the channel levels no longer match, it calculates them again using the current master volume. For example, a 1:2 left/right ratio gives channel settings of 40% and 80% at 80% master volume. At 30% master volume, the same ratio gives 15% and 30%. This lets you change the overall volume while keeping the same balance. [Microsoft Core Audio volume notifications](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nn-endpointvolume-iaudioendpointvolumecallback)
+
 ## Choose an edition
 
 - **XAML desktop edition** uses the Windows Fluent theme and follows the system light or dark setting. It is available as a single-file build for ARM64, x64, and 32-bit x86. The self-contained build includes .NET. The compact build requires the .NET 10 Desktop Runtime for the same architecture. See the [XAML build instructions](ui/README.md).
@@ -24,8 +30,6 @@ The screenshots show sample balance settings. Rear balance and fade appear only 
 
 Use **Restore Balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored** or hide the tray icon. If you hide it, run the executable again to open the menu. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at startup** before removing or moving the executable.
 
-The app scales the front left and right channels to the current Windows master volume using the saved left/right ratio. For example, a 1:2 ratio gives 40% left and 80% right at 80% master volume, then 15% left and 30% right at 30% master volume. Builds with ratio locking are available under [GitHub Actions](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml).
-
 The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the XAML edition follows changes to the default output. In the native Win32 edition, reselect the output or restart the app after changing the Windows default.
 
 ### XAML controls
@@ -47,7 +51,7 @@ cl.exe /nologo /std:c++17 /EHsc /W4 /O2 /MT /GS /sdl /guard:cf /analyze /DNDEBUG
 if errorlevel 1 exit /b 1
 ```
 
-The executable is written to `build\AudioBalanceLock.exe`. MSVC links the C++ runtime statically and embeds the icon and application manifest from the resource file. GitHub Actions uses the preinstalled MSVC toolchain for x64 and ARM64, runs static analysis, and checks the executable architecture and security flags. Release assets are staged for security review.
+The executable is written to `build\AudioBalanceLock.exe`. MSVC links the C++ runtime statically and embeds the icon and application manifest from the resource file. [GitHub Actions](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml) uses the preinstalled MSVC toolchain for x64 and ARM64, runs static analysis, and checks the executable architecture and security flags. Release assets are staged for security review.
 
 ## License
 
