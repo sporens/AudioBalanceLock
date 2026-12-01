@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <ksmedia.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <cmath>
 #include <cstdio>
@@ -27,6 +28,10 @@
 std::wstring g_savedDeviceId = L"default";
 float g_savedLeft = 1.0f;
 float g_savedRight = 1.0f;
+constexpr int kNoRearBalance = 101;
+int g_savedRearBalance = kNoRearBalance;
+int g_savedFade = 0;
+int g_lockedRearChannel = -1;
 IAudioEndpointVolume* g_pEndpointVolume = NULL;
 IMMDevice* g_pCurrentDevice = nullptr;
 constexpr UINT kTrayMessage = WM_APP + 1;
@@ -71,16 +76,16 @@ constexpr GUID kBalanceChange = {0x64a19e42, 0x4fa6, 0x4e9f, {0xa8, 0x66, 0xd7, 
 
 enum class BalanceResult { Unchanged, Changed, Failed };
 
-BalanceResult SetBalanceLevels(IAudioEndpointVolume* volume, float left, float right) {
+BalanceResult SetBalanceLevels(IAudioEndpointVolume* volume, float left, float right, UINT first = 0) {
     bool changed = false;
     bool failed = false;
     const float levels[] = {left, right};
     for (UINT channel = 0; channel < 2; ++channel) {
         float current = 0.0f;
-        if (FAILED(volume->GetChannelVolumeLevelScalar(channel, &current))) {
+        if (FAILED(volume->GetChannelVolumeLevelScalar(first + channel, &current))) {
             failed = true;
         } else if (std::fabs(current - levels[channel]) > 0.001f) {
-            if (FAILED(volume->SetChannelVolumeLevelScalar(channel, levels[channel], &kBalanceChange)))
+            if (FAILED(volume->SetChannelVolumeLevelScalar(first + channel, levels[channel], &kBalanceChange)))
                 failed = true;
             else
                 changed = true;
@@ -90,19 +95,70 @@ BalanceResult SetBalanceLevels(IAudioEndpointVolume* volume, float left, float r
     return changed ? BalanceResult::Changed : BalanceResult::Unchanged;
 }
 
-BalanceResult ApplyBalanceRatio(IAudioEndpointVolume* volume, float left, float right) {
+void SliderRatio(int value, float& left, float& right) {
+    const float position = static_cast<float>(std::clamp(value, -100, 100)) / 100.0f;
+    left = position > 0.0f ? 1.0f - position : 1.0f;
+    right = position < 0.0f ? 1.0f + position : 1.0f;
+}
+
+int FindRearPair(IMMDevice* device, IAudioEndpointVolume* volume) {
+    UINT channels = 0;
+    if (FAILED(volume->GetChannelCount(&channels)) || channels < 4) return -1;
+
+    IPropertyStore* properties = nullptr;
+    if (FAILED(device->OpenPropertyStore(STGM_READ, &properties))) return -1;
+    PROPVARIANT speakers;
+    PropVariantInit(&speakers);
+    constexpr PROPERTYKEY physicalSpeakers = {
+        {0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}}, 3
+    };
+    const HRESULT result = properties->GetValue(physicalSpeakers, &speakers);
+    const DWORD mask = SUCCEEDED(result) && speakers.vt == VT_UI4 ? speakers.ulVal : 0;
+    PropVariantClear(&speakers);
+    properties->Release();
+
+    constexpr DWORD required = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT
+                             | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+    if ((mask & required) != required) return -1;
+
+    UINT mapped = 0;
+    int rear = 0;
+    for (DWORD bit = 1; bit; bit <<= 1) {
+        if (!(mask & bit)) continue;
+        ++mapped;
+        if (bit < SPEAKER_BACK_LEFT) ++rear;
+    }
+    return mapped == channels ? rear : -1;
+}
+
+BalanceResult ApplyBalanceRatio(IAudioEndpointVolume* volume, float left, float right,
+                                int rearChannel = -1, int rearBalance = kNoRearBalance, int fade = 0) {
     float master = 0.0f;
     if (!volume || FAILED(volume->GetMasterVolumeLevelScalar(&master))) return BalanceResult::Failed;
 
     // Older configurations saved absolute levels. Normalize either format
     // before applying the ratio at the user's current master volume.
     const float peak = (std::max)(left, right);
-    if (peak <= 0.0f) return SetBalanceLevels(volume, master, master);
-    return SetBalanceLevels(volume, master * (left / peak), master * (right / peak));
+    const bool adjustRear = rearChannel >= 0 && rearBalance >= -100 && rearBalance <= 100;
+    float rearLevel, frontLevel;
+    SliderRatio(adjustRear ? fade : 0, frontLevel, rearLevel);
+    frontLevel *= master;
+    const auto front = SetBalanceLevels(volume, peak > 0 ? frontLevel * left / peak : frontLevel,
+                                         peak > 0 ? frontLevel * right / peak : frontLevel);
+    if (!adjustRear) return front;
+
+    float rearLeft, rearRight;
+    SliderRatio(rearBalance, rearLeft, rearRight);
+    const auto rear = SetBalanceLevels(volume, master * rearLevel * rearLeft,
+                                        master * rearLevel * rearRight, rearChannel);
+    if (front == BalanceResult::Failed || rear == BalanceResult::Failed) return BalanceResult::Failed;
+    return front == BalanceResult::Changed || rear == BalanceResult::Changed
+        ? BalanceResult::Changed : BalanceResult::Unchanged;
 }
 
 BalanceResult RestoreBalance() {
-    return ApplyBalanceRatio(g_pEndpointVolume, g_savedLeft, g_savedRight);
+    return ApplyBalanceRatio(g_pEndpointVolume, g_savedLeft, g_savedRight,
+                             g_lockedRearChannel, g_savedRearBalance, g_savedFade);
 }
 
 class VolumeCallback final : public IAudioEndpointVolumeCallback {
@@ -161,6 +217,7 @@ HRESULT CreateDeviceEnumerator(IMMDeviceEnumerator** enumerator) {
 }
 
 void CleanupAudio() {
+    g_lockedRearChannel = -1;
     if (g_callback) {
         g_pEndpointVolume->UnregisterControlChangeNotify(g_callback);
         g_callback->Release();
@@ -241,6 +298,7 @@ void AdoptAudioEndpoint(IMMDevice* device, IAudioEndpointVolume* volume, VolumeC
     g_pCurrentDevice = device;
     g_pEndpointVolume = volume;
     g_callback = callback;
+    g_lockedRearChannel = FindRearPair(device, volume);
 }
 
 std::filesystem::path ExecutablePath() {
@@ -278,7 +336,7 @@ bool SetStartAtSignIn(bool enabled) {
 }
 
 bool SaveConfig(const std::wstring& deviceId, float left, float right,
-                bool showTrayIcon, bool notifyOnRestore) {
+                bool showTrayIcon, bool notifyOnRestore, int rearBalance, int fade) {
     const auto path = ConfigPath();
     if (path.empty()) return false;
     wchar_t temporary[MAX_PATH]{};
@@ -287,8 +345,8 @@ bool SaveConfig(const std::wstring& deviceId, float left, float right,
     FILE* file = _wfopen(temporary, L"w");
     bool saved = false;
     if (file) {
-        saved = fwprintf(file, L"%ls %f %f %d %d\n", deviceId.c_str(), left, right,
-                         showTrayIcon ? 1 : 0, notifyOnRestore ? 1 : 0) >= 0
+        saved = fwprintf(file, L"%ls %f %f %d %d %d %d\n", deviceId.c_str(), left, right,
+                         showTrayIcon ? 1 : 0, notifyOnRestore ? 1 : 0, rearBalance, fade) >= 0
              && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }
@@ -299,7 +357,8 @@ bool SaveConfig(const std::wstring& deviceId, float left, float right,
 }
 
 bool SaveTrayPreferences(bool showTrayIcon, bool notifyOnRestore) {
-    return SaveConfig(g_savedDeviceId, g_savedLeft, g_savedRight, showTrayIcon, notifyOnRestore);
+    return SaveConfig(g_savedDeviceId, g_savedLeft, g_savedRight, showTrayIcon, notifyOnRestore,
+                      g_savedRearBalance, g_savedFade);
 }
 
 std::vector<OutputDevice> GetOutputDevices() {
@@ -375,9 +434,20 @@ struct BalancePreview {
     bool adjusting = false;
     float previewLeft = 1.0f;
     float previewRight = 1.0f;
+    int rearChannel = -1;
+    float originalRearLeft = 0.0f;
+    float originalRearRight = 0.0f;
+    float originalMaster = 0.0f;
+    int rearBalance = kNoRearBalance;
+    int fade = 0;
 };
 
 BalancePreview g_preview;
+
+BalanceResult ApplyPreviewBalance() {
+    return ApplyBalanceRatio(g_preview.volume, g_preview.previewLeft, g_preview.previewRight,
+                             g_preview.rearChannel, g_preview.rearBalance, g_preview.fade);
+}
 
 void RefreshAudioEndpoint(HWND owner) {
     IMMDevice* device = FindActiveEndpoint(g_savedDeviceId);
@@ -398,7 +468,7 @@ void RefreshAudioEndpoint(HWND owner) {
                 AdoptAudioEndpoint(device, volume, callback);
                 g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint, device);
                 const auto result = g_preview.targetsLockedDevice && g_preview.adjusting
-                    ? ApplyBalanceRatio(volume, g_preview.previewLeft, g_preview.previewRight)
+                    ? ApplyPreviewBalance()
                     : RestoreBalance();
                 if (result == BalanceResult::Failed) {
                     CleanupAudio();
@@ -414,7 +484,19 @@ void RefreshAudioEndpoint(HWND owner) {
 void EndBalancePreview(bool restore) {
     if (!g_preview.volume) return;
     if (restore && g_preview.adjusting) {
-        ApplyBalanceRatio(g_preview.volume, g_preview.originalLeft, g_preview.originalRight);
+        float master = 0.0f;
+        if (g_preview.rearChannel >= 0 && g_preview.originalMaster > 0.0f &&
+            SUCCEEDED(g_preview.volume->GetMasterVolumeLevelScalar(&master))) {
+            const float scale = master / g_preview.originalMaster;
+            const auto level = [scale](float value) { return std::clamp(value * scale, 0.0f, 1.0f); };
+            SetBalanceLevels(g_preview.volume, level(g_preview.originalLeft), level(g_preview.originalRight));
+            SetBalanceLevels(g_preview.volume, level(g_preview.originalRearLeft),
+                             level(g_preview.originalRearRight), g_preview.rearChannel);
+        } else if (g_preview.targetsLockedDevice && g_savedRearBalance != kNoRearBalance) {
+            RestoreBalance();
+        } else {
+            ApplyBalanceRatio(g_preview.volume, g_preview.originalLeft, g_preview.originalRight);
+        }
     }
     g_preview.volume->Release();
     g_preview.endpoint->Release();
@@ -441,6 +523,13 @@ bool PrepareBalancePreview(const OutputDevice& device) {
     }
 
     g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint, g_pCurrentDevice);
+    g_preview.rearChannel = FindRearPair(g_preview.endpoint, g_preview.volume);
+    if (g_preview.rearChannel >= 0 &&
+        (FAILED(g_preview.volume->GetChannelVolumeLevelScalar(g_preview.rearChannel, &g_preview.originalRearLeft))
+        || FAILED(g_preview.volume->GetChannelVolumeLevelScalar(g_preview.rearChannel + 1, &g_preview.originalRearRight))
+        || FAILED(g_preview.volume->GetMasterVolumeLevelScalar(&g_preview.originalMaster)))) {
+        g_preview.rearChannel = -1;
+    }
     if (g_preview.targetsLockedDevice && g_preview.originalLeft == 0.0f
                                       && g_preview.originalRight == 0.0f) {
         g_preview.originalLeft = g_savedLeft;
@@ -449,17 +538,13 @@ bool PrepareBalancePreview(const OutputDevice& device) {
     return true;
 }
 
-void SliderRatio(int value, float& left, float& right) {
-    const float position = static_cast<float>(std::clamp(value, -100, 100)) / 100.0f;
-    left = position > 0.0f ? 1.0f - position : 1.0f;
-    right = position < 0.0f ? 1.0f + position : 1.0f;
-}
-
-void PreviewBalance(const OutputDevice* device, int position) {
+void PreviewBalance(const OutputDevice* device, int position, int rearBalance, int fade) {
     if (!device || !PrepareBalancePreview(*device)) return;
     SliderRatio(position, g_preview.previewLeft, g_preview.previewRight);
+    g_preview.rearBalance = rearBalance;
+    g_preview.fade = fade;
     g_preview.adjusting = true;
-    ApplyBalanceRatio(g_preview.volume, g_preview.previewLeft, g_preview.previewRight);
+    ApplyPreviewBalance();
 }
 
 int BalancePosition(float left, float right) {
@@ -467,10 +552,23 @@ int BalancePosition(float left, float right) {
     return peak > 0.0f ? static_cast<int>(std::lround(100.0f * (right - left) / peak)) : 0;
 }
 
-bool ReadOutputBalance(const OutputDevice* device, int& position) {
+bool ReadOutputBalance(const OutputDevice* device, int& position, int& rearBalance, int& fade) {
     EndBalancePreview(true);
+    rearBalance = kNoRearBalance;
+    fade = 0;
     if (!device || !PrepareBalancePreview(*device)) return false;
-    position = BalancePosition(g_preview.originalLeft, g_preview.originalRight);
+    position = g_preview.targetsLockedDevice ? BalancePosition(g_savedLeft, g_savedRight)
+        : BalancePosition(g_preview.originalLeft, g_preview.originalRight);
+    if (g_preview.rearChannel >= 0) {
+        if (g_preview.targetsLockedDevice && g_savedRearBalance != kNoRearBalance) {
+            rearBalance = g_savedRearBalance;
+            fade = g_savedFade;
+        } else {
+            rearBalance = BalancePosition(g_preview.originalRearLeft, g_preview.originalRearRight);
+            fade = BalancePosition((std::max)(g_preview.originalLeft, g_preview.originalRight),
+                                   (std::max)(g_preview.originalRearLeft, g_preview.originalRearRight));
+        }
+    }
     // Take a fresh snapshot when the user starts moving the slider.
     EndBalancePreview(false);
     return true;
@@ -478,15 +576,17 @@ bool ReadOutputBalance(const OutputDevice* device, int& position) {
 
 enum class CommitResult { Success, DeviceUnavailable, SaveFailed };
 
-CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position) {
+CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position, int rearBalance, int fade) {
     if (!device || !PrepareBalancePreview(*device))
         return CommitResult::DeviceUnavailable;
 
     // The selected device can disappear or change while the popup is open.
     IMMDevice* current = FindActiveEndpoint(device->id);
     const bool same = SameEndpoint(current, g_preview.endpoint);
+    const bool supportsRear = rearBalance == kNoRearBalance || (same && g_preview.rearChannel >= 0
+        && FindRearPair(current, g_preview.volume) == g_preview.rearChannel);
     if (current) current->Release();
-    if (!same) {
+    if (!same || !supportsRear) {
         EndBalancePreview(true);
         return CommitResult::DeviceUnavailable;
     }
@@ -497,8 +597,9 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position)
 
     float left, right;
     SliderRatio(position, left, right);
-    const bool applied = ApplyBalanceRatio(g_preview.volume, left, right) != BalanceResult::Failed;
-    if (!applied || !SaveConfig(deviceId, left, right, g_showTrayIcon, g_notifyOnRestore)) {
+    const bool applied = ApplyBalanceRatio(g_preview.volume, left, right, g_preview.rearChannel,
+                                          rearBalance, fade) != BalanceResult::Failed;
+    if (!applied || !SaveConfig(deviceId, left, right, g_showTrayIcon, g_notifyOnRestore, rearBalance, fade)) {
         g_preview.volume->UnregisterControlChangeNotify(callback);
         callback->Release();
         g_preview.adjusting = true;
@@ -510,6 +611,8 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position)
     g_savedDeviceId.swap(deviceId);
     g_savedLeft = left;
     g_savedRight = right;
+    g_savedRearBalance = rearBalance;
+    g_savedFade = fade;
     EndBalancePreview(false);
     return CommitResult::Success;
 }
@@ -521,7 +624,7 @@ int SliderPosition(HWND window) {
 LRESULT CALLBACK BalanceWndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_HSCROLL && reinterpret_cast<HWND>(lParam) == GetDlgItem(window, kBalanceSlider)) {
         UpdateBalanceLabel(window);
-        PreviewBalance(SelectedOutput(window), SliderPosition(window));
+        PreviewBalance(SelectedOutput(window), SliderPosition(window), kNoRearBalance, 0);
         return 0;
     }
     if (msg == DM_GETDEFID) return MAKELRESULT(IDOK, DC_HASDEFID);
@@ -530,14 +633,17 @@ LRESULT CALLBACK BalanceWndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lPa
         case kDevicePicker:
             if (HIWORD(wParam) == CBN_SELCHANGE) {
                 int position = 0;
-                if (ReadOutputBalance(SelectedOutput(window), position)) {
+                int rearBalance = kNoRearBalance;
+                int fade = 0;
+                if (ReadOutputBalance(SelectedOutput(window), position, rearBalance, fade)) {
                     SendDlgItemMessageW(window, kBalanceSlider, TBM_SETPOS, TRUE, position);
                     UpdateBalanceLabel(window);
                 }
             }
             return 0;
         case IDOK: {
-            const auto result = CommitBalance(GetWindow(window, GW_OWNER), SelectedOutput(window), SliderPosition(window));
+            const auto result = CommitBalance(GetWindow(window, GW_OWNER), SelectedOutput(window),
+                                              SliderPosition(window), kNoRearBalance, 0);
             if (result != CommitResult::Success) {
                 MessageBoxW(window, result == CommitResult::SaveFailed
                     ? L"Could not save the balance settings. Check write access to the app folder."
@@ -589,15 +695,14 @@ BALANCE_EXPORT const wchar_t* BalanceDeviceName(int index) {
     const auto* device = OutputAt(index);
     return device ? device->name.c_str() : nullptr;
 }
-BALANCE_EXPORT int SavedBalancePosition() { return BalancePosition(g_savedLeft, g_savedRight); }
-BALANCE_EXPORT BOOL ReadBalanceDevice(int index, int* position) {
-    return position && ReadOutputBalance(OutputAt(index), *position);
+BALANCE_EXPORT BOOL ReadBalanceDevice(int index, int* position, int* rearBalance, int* fade) {
+    return position && rearBalance && fade && ReadOutputBalance(OutputAt(index), *position, *rearBalance, *fade);
 }
-BALANCE_EXPORT void PreviewBalanceDevice(int index, int position) {
-    PreviewBalance(OutputAt(index), position);
+BALANCE_EXPORT void PreviewBalanceDevice(int index, int position, int rearBalance, int fade) {
+    PreviewBalance(OutputAt(index), position, rearBalance, fade);
 }
-BALANCE_EXPORT int ApplyBalanceDevice(HWND owner, int index, int position) {
-    return static_cast<int>(CommitBalance(owner, OutputAt(index), position));
+BALANCE_EXPORT int ApplyBalanceDevice(HWND owner, int index, int position, int rearBalance, int fade) {
+    return static_cast<int>(CommitBalance(owner, OutputAt(index), position, rearBalance, fade));
 }
 BALANCE_EXPORT void EndBalanceEdit() {
     EndBalancePreview(true);
@@ -849,7 +954,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!g_callback || !g_callback->Consume(wParam)) return 0;
         BalanceResult result;
         if (g_preview.adjusting && g_preview.targetsLockedDevice) {
-            result = ApplyBalanceRatio(g_preview.volume, g_preview.previewLeft, g_preview.previewRight);
+            result = ApplyPreviewBalance();
         } else {
             result = RestoreBalance();
             if (result == BalanceResult::Changed && g_notifyOnRestore) ShowRestoreNotice(hwnd);
@@ -910,13 +1015,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
         float right = 0.0f;
         int showTrayIcon = 1;
         int notifyOnRestore = 1;
-        const int fields = fwscanf(f, L"%255ls %f %f %d %d", devBuf, &left, &right,
-                                   &showTrayIcon, &notifyOnRestore);
+        int rearBalance = kNoRearBalance;
+        int fade = 0;
+        const int fields = fwscanf(f, L"%255ls %f %f %d %d %d %d", devBuf, &left, &right,
+                                   &showTrayIcon, &notifyOnRestore, &rearBalance, &fade);
         if (fields >= 3
             && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f) {
             g_savedDeviceId = devBuf;
             g_savedLeft = left;
             g_savedRight = right;
+            if (fields >= 6 && rearBalance >= -100 && rearBalance <= 100) g_savedRearBalance = rearBalance;
+            if (fields >= 7 && fade >= -100 && fade <= 100) g_savedFade = fade;
         }
         if (fields >= 4) g_showTrayIcon = showTrayIcon != 0;
         if (fields >= 5) g_notifyOnRestore = notifyOnRestore != 0;

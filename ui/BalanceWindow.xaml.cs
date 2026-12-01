@@ -11,16 +11,14 @@ namespace AudioBalanceLock;
 
 public partial class BalanceWindow : Window
 {
-    private const int WheelDeltaPerNotch = 120;
-    private const int BalanceStepPerNotch = 5;
+    private const int NoRearBalance = 101;
 
     private readonly nint trayOwner;
     private OutsideClickMonitor? outsideClicks;
     private bool loadingControls = true;
     private bool dismissQueued;
     private bool closed;
-    private int pendingWheelDelta;
-    private int Position => (int)BalanceSlider.Value;
+    private int RearPosition => RearControls.Visibility == Visibility.Visible ? RearBalance.Position : NoRearBalance;
 
     internal BalanceWindow(nint trayOwner)
     {
@@ -35,14 +33,13 @@ public partial class BalanceWindow : Window
         }
 
         OutputPicker.SelectedIndex = selected;
-        bool available = NativeTray.ReadBalanceDevice(selected, out _);
-        UpdateControls(available, NativeTray.SavedBalancePosition());
+        RefreshControls();
     }
 
     internal void FocusBalance()
     {
-        if (BalanceSlider.IsEnabled)
-            BalanceSlider.Focus();
+        if (FrontBalance.IsEnabled)
+            FrontBalance.FocusTrack();
         else
             OutputPicker.Focus();
     }
@@ -87,60 +84,42 @@ public partial class BalanceWindow : Window
 
     private void OutputChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (loadingControls) return;
-        pendingWheelDelta = 0;
-        bool available = NativeTray.ReadBalanceDevice(OutputPicker.SelectedIndex, out int position);
-        UpdateControls(available, position);
+        if (!loadingControls) RefreshControls();
     }
 
-    private void UpdateControls(bool available, int position)
+    private void RefreshControls()
+    {
+        bool available = NativeTray.ReadBalanceDevice(OutputPicker.SelectedIndex,
+            out int front, out int rear, out int fade);
+        UpdateControls(available, front, rear, fade);
+    }
+
+    private void UpdateControls(bool available, int front, int rear, int fade)
     {
         loadingControls = true;
-        BalanceSlider.Value = position;
-        BalanceSlider.IsEnabled = available;
+        bool supportsRear = available && rear != NoRearBalance;
+        FrontBalance.Heading = supportsRear ? "Front balance" : "Channel balance";
+        FrontBalance.SetPosition(front, available);
+        RearBalance.SetPosition(supportsRear ? rear : 0, supportsRear);
+        Fade.SetPosition(supportsRear ? fade : 0, supportsRear);
+        RearControls.Visibility = supportsRear ? Visibility.Visible : Visibility.Collapsed;
         ApplyButton.IsEnabled = available;
         DeviceMessage.Text = "Choose an available output device with at least two channels.";
         DeviceMessage.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
-        UpdateBalanceValue();
         loadingControls = false;
     }
 
-    private void BalanceChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void BalanceChanged(object? sender, EventArgs e)
     {
         if (loadingControls) return;
-        UpdateBalanceValue();
-        NativeTray.PreviewBalanceDevice(OutputPicker.SelectedIndex, Position);
-    }
-
-    private void ScrollBalance(object sender, MouseWheelEventArgs e)
-    {
-        if (!BalanceSlider.IsEnabled) return;
-
-        pendingWheelDelta += e.Delta;
-        int notches = pendingWheelDelta / WheelDeltaPerNotch;
-        pendingWheelDelta %= WheelDeltaPerNotch;
-        if (notches != 0)
-        {
-            BalanceSlider.Value = Math.Clamp(
-                BalanceSlider.Value + notches * BalanceStepPerNotch,
-                BalanceSlider.Minimum, BalanceSlider.Maximum);
-        }
-        e.Handled = true;
-    }
-
-    private void UpdateBalanceValue()
-    {
-        BalanceValue.Text = !BalanceSlider.IsEnabled ? "Unavailable" : Position switch
-        {
-            < 0 => $"Left {-Position}%",
-            > 0 => $"Right {Position}%",
-            _ => "Center"
-        };
+        NativeTray.PreviewBalanceDevice(OutputPicker.SelectedIndex, FrontBalance.Position,
+            RearPosition, Fade.Position);
     }
 
     private void Apply(object sender, RoutedEventArgs e)
     {
-        var result = NativeTray.ApplyBalanceDevice(trayOwner, OutputPicker.SelectedIndex, Position);
+        var result = NativeTray.ApplyBalanceDevice(trayOwner, OutputPicker.SelectedIndex,
+            FrontBalance.Position, RearPosition, Fade.Position);
         if (result == ApplyBalanceResult.Success)
         {
             Close();

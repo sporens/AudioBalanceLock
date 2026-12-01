@@ -38,16 +38,14 @@ internal static class NativeTray
     internal static extern nint BalanceDeviceName(int index);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int SavedBalancePosition();
+    internal static extern bool ReadBalanceDevice(int index, out int position, out int rearBalance, out int fade);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern bool ReadBalanceDevice(int index, out int position);
+    internal static extern void PreviewBalanceDevice(int index, int position, int rearBalance, int fade);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void PreviewBalanceDevice(int index, int position);
-
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern ApplyBalanceResult ApplyBalanceDevice(nint owner, int index, int position);
+    internal static extern ApplyBalanceResult ApplyBalanceDevice(nint owner, int index, int position,
+        int rearBalance, int fade);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void EndBalanceEdit();

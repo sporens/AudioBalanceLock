@@ -20,7 +20,7 @@ public partial class RestoreNotice : Window
         const double margin = 16;
         Rect workArea = SystemParameters.WorkArea;
         Left = Math.Max(workArea.Left, workArea.Right - ActualWidth - margin);
-        Top = Math.Max(workArea.Top, workArea.Bottom - ActualHeight - margin);
+        Top = workArea.Top + margin;
         dismissTimer.Start();
     }
 

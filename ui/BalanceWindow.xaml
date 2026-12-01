@@ -1,13 +1,11 @@
 <Window x:Class="AudioBalanceLock.BalanceWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:AudioBalanceLock"
         Title="Audio Balance Lock" Width="448" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" UseLayoutRounding="True"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14">
-    <Window.Resources>
-        <ResourceDictionary Source="CenterFillSlider.xaml" />
-    </Window.Resources>
     <Border x:Name="PopupSurface" CornerRadius="12" Padding="1">
         <Border.Background>
             <SolidColorBrush Color="{DynamicResource ApplicationBackgroundColor}" Opacity="0.94" />
@@ -24,22 +22,14 @@
 
             <Border Margin="0,16,0,0" Padding="17,15">
                 <StackPanel>
-                    <DockPanel Margin="0,0,0,8">
-                        <TextBlock x:Name="BalanceValue" DockPanel.Dock="Right"
-                                   TextAlignment="Right" />
-                        <TextBlock x:Name="BalanceHeading" Text="Channel balance" FontWeight="SemiBold" />
-                    </DockPanel>
-                    <Slider x:Name="BalanceSlider" Style="{StaticResource CenterFillSlider}"
-                            Minimum="-100" Maximum="100" TickFrequency="1"
-                            SmallChange="1" LargeChange="10" IsSnapToTickEnabled="True"
-                            IsMoveToPointEnabled="True" ValueChanged="BalanceChanged"
-                            PreviewMouseWheel="ScrollBalance"
-                            AutomationProperties.LabeledBy="{Binding ElementName=BalanceHeading}" />
-                    <Grid Margin="0,5,0,0" TextElement.FontSize="12">
-                        <TextBlock HorizontalAlignment="Left" Text="Left" />
-                        <TextBlock HorizontalAlignment="Center" Text="Center" />
-                        <TextBlock HorizontalAlignment="Right" Text="Right" />
-                    </Grid>
+                    <local:SpeakerSlider x:Name="FrontBalance" Heading="Channel balance"
+                                         LowLabel="Left" HighLabel="Right" PositionChanged="BalanceChanged" />
+                    <StackPanel x:Name="RearControls" Visibility="Collapsed">
+                        <local:SpeakerSlider x:Name="RearBalance" Margin="0,18,0,0" Heading="Rear balance"
+                                             LowLabel="Left" HighLabel="Right" PositionChanged="BalanceChanged" />
+                        <local:SpeakerSlider x:Name="Fade" Margin="0,18,0,0" Heading="Front / rear fade"
+                                             LowLabel="Front" HighLabel="Rear" PositionChanged="BalanceChanged" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
