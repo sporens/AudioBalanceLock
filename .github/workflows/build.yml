@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag to build for a new draft release (leave blank for CI only)'
+        description: 'Version for a draft release, e.g. v1.1.1 (created automatically; blank for CI only)'
         required: false
         type: string
 permissions:
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          ref: ${{ inputs.release_tag || github.sha }}
+          ref: ${{ github.sha }}
       - name: Build Windows executable with MSVC
         shell: cmd
         run: |
@@ -68,8 +68,11 @@ jobs:
           if-no-files-found: error
 
   stage-release:
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '')
     needs: build
+    concurrency:
+      group: draft-release-${{ inputs.release_tag || github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -85,6 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          BUILD_SHA: ${{ github.sha }}
           BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -93,6 +97,18 @@ jobs:
           sha256sum AudioBalanceLock-x64.exe AudioBalanceLock-arm64.exe > SHA256SUMS.txt
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             test "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)" = true
+          fi
+
+          # Create the version tag only after both builds have passed.
+          # Never move an existing tag to a different source commit.
+          if ! gh api --method GET "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --silent; then
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="refs/tags/$RELEASE_TAG" -f sha="$BUILD_SHA" --silent
+          fi
+          tag_sha=$(gh api --method GET "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
+          if [[ "$tag_sha" != "$BUILD_SHA" ]]; then
+            echo 'Release tag points to a different commit; refusing to replace its assets.' >&2
+            exit 1
           fi
 
           # GitHub compares this tag with the preceding release.
