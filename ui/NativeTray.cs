@@ -11,12 +11,30 @@ internal enum ApplyBalanceResult
     SaveFailed
 }
 
+[System.Flags]
+internal enum TrayOptions : uint
+{
+    ShowIcon = 1,
+    Notify = 2,
+    Startup = 4
+}
+
+internal enum TrayCommand : uint
+{
+    Restore = 1,
+    Configure = 2,
+    Exit = 4,
+    ToggleIcon = 5,
+    ToggleNotifications = 6,
+    ToggleStartup = 7
+}
+
 internal static class NativeTray
 {
     private const string Library = "AudioBalanceNative.dll";
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    internal delegate void ShowBalanceCallback(nint owner, int x, int y);
+    internal delegate void ShowPopupCallback(nint owner, int x, int y);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void ShowNoticeCallback(nint owner);
@@ -25,8 +43,14 @@ internal static class NativeTray
     internal delegate void AppCallback();
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int RunBalanceTray(bool startup, ShowBalanceCallback show,
-        AppCallback run, AppCallback shutdown, ShowNoticeCallback showNotice);
+    internal static extern int RunBalanceTray(bool startup, ShowPopupCallback show,
+        AppCallback run, AppCallback shutdown, ShowNoticeCallback showNotice, ShowPopupCallback showMenu);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern TrayOptions GetTrayOptions();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void ExecuteTrayCommand(nint owner, TrayCommand command, int x, int y);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BeginBalanceEdit();

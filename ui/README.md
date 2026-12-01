@@ -1,6 +1,6 @@
-# Build the XAML desktop edition
+# Build Audio Balance Lock
 
-The XAML edition uses WPF on .NET 10 and the Windows Fluent theme. Both build formats produce one executable.
+Audio Balance Lock uses WPF on .NET 10 and the Windows Fluent theme. Both build formats produce one executable.
 
 | Windows target | Architecture flag | Self-contained artifact file | Compact artifact file |
 | --- | --- | --- | --- |
@@ -14,7 +14,7 @@ The self-contained build includes the .NET runtime. The compact build requires t
 
 Open a successful **XAML Windows builds** run and select `AudioBalanceLock-XAML-arm64`, `AudioBalanceLock-XAML-x64`, or `AudioBalanceLock-XAML-x86` under **Artifacts**. Each ZIP contains both executables for that architecture and a `SHA256SUMS.txt` file. The workflow verifies that each build produces one executable for the intended Windows architecture. [XAML Windows builds](https://github.com/sporens/AudioBalanceLock/actions/workflows/build-xaml.yml)
 
-The workflow runs when relevant build inputs change on `main` or in a pull request targeting `main`. To build on demand, choose **Run workflow** on the workflow page. For published downloads, use [GitHub Releases](https://github.com/sporens/AudioBalanceLock/releases).
+The workflow runs when relevant build inputs change on `main` or in a pull request targeting `main`. To build on demand, choose **Run workflow** on the workflow page. Workflow artifacts are build outputs. For published downloads, use [GitHub Releases](https://github.com/sporens/AudioBalanceLock/releases).
 
 ## Build locally
 

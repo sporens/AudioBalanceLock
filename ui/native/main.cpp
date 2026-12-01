@@ -2,7 +2,6 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <shellapi.h>
-#include <commctrl.h>
 #include <algorithm>
 #include <ksmedia.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -20,7 +19,6 @@
 #ifdef _MSC_VER
 #pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "Shell32.lib")
-#pragma comment(lib, "Comctl32.lib")
 #pragma comment(lib, "Advapi32.lib")
 #endif
 
@@ -46,24 +44,15 @@ UINT g_taskbarCreated = 0;
 bool g_iconAdded = false;
 bool g_showTrayIcon = true;
 bool g_notifyOnRestore = true;
-bool g_menuOpen = false;
-#ifndef BALANCE_XAML
-constexpr UINT_PTR kNoticeTimer = 1;
-HWND g_noticeWindow = nullptr;
-#endif
-constexpr int kBalanceSlider = 10;
-constexpr int kBalanceLabel = 11;
-constexpr int kDevicePicker = 12;
 
-#ifdef BALANCE_XAML
-using ShowBalanceCallback = void (*)(HWND, LONG, LONG);
+using ShowPopupCallback = void (*)(HWND, LONG, LONG);
 using ShowNoticeCallback = void (*)(HWND);
 using AppCallback = void (*)();
-ShowBalanceCallback g_showBalancePopup = nullptr;
+ShowPopupCallback g_showBalancePopup = nullptr;
+ShowPopupCallback g_showTrayPopup = nullptr;
 ShowNoticeCallback g_showRestoreNotice = nullptr;
 AppCallback g_shutdownApp = nullptr;
 HINSTANCE g_nativeModule = nullptr;
-#endif
 
 struct OutputDevice {
     std::wstring id;
@@ -71,7 +60,6 @@ struct OutputDevice {
 };
 
 std::vector<OutputDevice> g_balanceDevices;
-HWND g_balanceWindow = nullptr;
 constexpr GUID kBalanceChange = {0x64a19e42, 0x4fa6, 0x4e9f, {0xa8, 0x66, 0xd7, 0x91, 0x50, 0xe4, 0x68, 0x20}};
 
 enum class BalanceResult { Unchanged, Changed, Failed };
@@ -409,22 +397,6 @@ int LoadBalanceDevices() {
     return static_cast<int>(current - g_balanceDevices.begin());
 }
 
-bool PopulateDevicePicker(HWND picker) {
-    const int selected = LoadBalanceDevices();
-    for (const auto& device : g_balanceDevices) {
-        if (SendMessageW(picker, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(device.name.c_str())) < 0)
-            return false;
-    }
-    return SendMessageW(picker, CB_SETCURSEL, selected, 0) != CB_ERR;
-}
-
-void UpdateBalanceLabel(HWND window) {
-    const int position = static_cast<int>(SendDlgItemMessageW(window, kBalanceSlider, TBM_GETPOS, 0, 0));
-    const std::wstring label = position == 0 ? L"Center"
-        : (position < 0 ? L"Left " : L"Right ") + std::to_wstring(std::abs(position)) + L"%";
-    SetDlgItemTextW(window, kBalanceLabel, label.c_str());
-}
-
 struct BalancePreview {
     IMMDevice* endpoint = nullptr;
     IAudioEndpointVolume* volume = nullptr;
@@ -506,10 +478,6 @@ void EndBalancePreview(bool restore) {
 const OutputDevice* OutputAt(int selected) {
     return selected >= 0 && static_cast<size_t>(selected) < g_balanceDevices.size()
         ? &g_balanceDevices[static_cast<size_t>(selected)] : nullptr;
-}
-
-const OutputDevice* SelectedOutput(HWND window) {
-    return OutputAt(static_cast<int>(SendDlgItemMessageW(window, kDevicePicker, CB_GETCURSEL, 0, 0)));
 }
 
 bool PrepareBalancePreview(const OutputDevice& device) {
@@ -617,56 +585,6 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     return CommitResult::Success;
 }
 
-int SliderPosition(HWND window) {
-    return static_cast<int>(SendDlgItemMessageW(window, kBalanceSlider, TBM_GETPOS, 0, 0));
-}
-
-LRESULT CALLBACK BalanceWndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_HSCROLL && reinterpret_cast<HWND>(lParam) == GetDlgItem(window, kBalanceSlider)) {
-        UpdateBalanceLabel(window);
-        PreviewBalance(SelectedOutput(window), SliderPosition(window), kNoRearBalance, 0);
-        return 0;
-    }
-    if (msg == DM_GETDEFID) return MAKELRESULT(IDOK, DC_HASDEFID);
-    if (msg == WM_COMMAND) {
-        switch (LOWORD(wParam)) {
-        case kDevicePicker:
-            if (HIWORD(wParam) == CBN_SELCHANGE) {
-                int position = 0;
-                int rearBalance = kNoRearBalance;
-                int fade = 0;
-                if (ReadOutputBalance(SelectedOutput(window), position, rearBalance, fade)) {
-                    SendDlgItemMessageW(window, kBalanceSlider, TBM_SETPOS, TRUE, position);
-                    UpdateBalanceLabel(window);
-                }
-            }
-            return 0;
-        case IDOK: {
-            const auto result = CommitBalance(GetWindow(window, GW_OWNER), SelectedOutput(window),
-                                              SliderPosition(window), kNoRearBalance, 0);
-            if (result != CommitResult::Success) {
-                MessageBoxW(window, result == CommitResult::SaveFailed
-                    ? L"Could not save the balance settings. Check write access to the app folder."
-                    : L"The output device could not be updated. Check that it is still connected.",
-                            L"Set Balance", MB_OK | MB_ICONWARNING);
-                return 0;
-            }
-            DestroyWindow(window);
-            return 0;
-        }
-        case IDCANCEL:
-            DestroyWindow(window);
-            return 0;
-        }
-    }
-    if (msg == WM_NCDESTROY && window == g_balanceWindow) {
-        EndBalancePreview(true);
-        g_balanceWindow = nullptr;
-        g_balanceDevices.clear();
-    }
-    return DefWindowProcW(window, msg, wParam, lParam);
-}
-
 POINT BalancePopupPosition(POINT anchor, LONG width, LONG height) {
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -686,7 +604,6 @@ POINT BalancePopupPosition(POINT anchor, LONG width, LONG height) {
             std::clamp(top, work.top, bottommost)};
 }
 
-#ifdef BALANCE_XAML
 #define BALANCE_EXPORT extern "C" __declspec(dllexport)
 
 BALANCE_EXPORT int BeginBalanceEdit() { return LoadBalanceDevices(); }
@@ -724,84 +641,9 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
         SetWindowPos(window, nullptr, position.x, position.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
-#endif
 
 void ShowBalanceWindow(HWND owner, POINT anchor) {
-#ifdef BALANCE_XAML
     g_showBalancePopup(owner, anchor.x, anchor.y);
-    return;
-#endif
-    if (g_balanceWindow) {
-        SetForegroundWindow(g_balanceWindow);
-        return;
-    }
-
-    const HINSTANCE instance = GetModuleHandleW(nullptr);
-    const INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
-    if (!InitCommonControlsEx(&controls)) return;
-    WNDCLASSW windowClass{};
-    windowClass.lpfnWndProc = BalanceWndProc;
-    windowClass.hInstance = instance;
-    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    windowClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_AUDIO_BALANCE));
-    windowClass.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-    windowClass.lpszClassName = L"AudioBalanceSlider";
-    if (!RegisterClassW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
-
-    constexpr DWORD style = WS_CAPTION | WS_SYSMENU | WS_POPUP;
-    RECT size{0, 0, 370, 222};
-    AdjustWindowRectEx(&size, style, FALSE, WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT);
-    const LONG width = size.right - size.left;
-    const LONG height = size.bottom - size.top;
-    const POINT positionOnScreen = BalancePopupPosition(anchor, width, height);
-    HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
-                                  windowClass.lpszClassName, L"Set Balance", style,
-                                  positionOnScreen.x, positionOnScreen.y, width, height,
-                                  owner, nullptr, instance, nullptr);
-    if (!window) return;
-    g_balanceWindow = window;
-
-    const auto addControl = [&](const wchar_t* type, const wchar_t* text, DWORD flags,
-                                int x, int y, int width, int height, int id) {
-        HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | flags,
-                                      x, y, width, height, window,
-                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
-        if (control) {
-            SendMessageW(control, WM_SETFONT,
-                         reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-        }
-        return control;
-    };
-
-    addControl(L"STATIC", L"&Output device", WS_GROUP | SS_LEFT, 18, 16, 334, 19, 0);
-    HWND picker = addControl(WC_COMBOBOXW, L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-                             18, 39, 334, 180, kDevicePicker);
-    addControl(L"STATIC", L"Left", SS_LEFT, 18, 83, 54, 19, 0);
-    addControl(L"STATIC", L"Center", SS_CENTER, 133, 83, 104, 19, 0);
-    addControl(L"STATIC", L"Right", SS_RIGHT, 298, 83, 54, 19, 0);
-    HWND slider = addControl(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_AUTOTICKS,
-                             15, 104, 340, 38, kBalanceSlider);
-    HWND label = addControl(L"STATIC", L"", SS_CENTER, 18, 148, 334, 20, kBalanceLabel);
-    HWND apply = addControl(L"BUTTON", L"Apply", WS_TABSTOP | BS_DEFPUSHBUTTON,
-                            170, 183, 86, 29, IDOK);
-    HWND cancel = addControl(L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON,
-                             266, 183, 86, 29, IDCANCEL);
-    if (!picker || !slider || !label || !apply || !cancel || !PopulateDevicePicker(picker)) {
-        DestroyWindow(window);
-        return;
-    }
-
-    const float peak = g_savedLeft > g_savedRight ? g_savedLeft : g_savedRight;
-    const int position = peak > 0.0f
-        ? static_cast<int>(std::lround(100.0f * (g_savedRight - g_savedLeft) / peak)) : 0;
-    SendMessageW(slider, TBM_SETRANGEMIN, FALSE, -100);
-    SendMessageW(slider, TBM_SETRANGEMAX, TRUE, 100);
-    SendMessageW(slider, TBM_SETTICFREQ, 50, 0);
-    SendMessageW(slider, TBM_SETPOS, TRUE, position);
-    UpdateBalanceLabel(window);
-    ShowWindow(window, SW_SHOW);
-    SetForegroundWindow(window);
-    SetFocus(slider);
 }
 
 bool SetTrayIconVisible(bool visible) {
@@ -811,88 +653,22 @@ bool SetTrayIconVisible(bool visible) {
     return true;
 }
 
-#ifndef BALANCE_XAML
-LRESULT CALLBACK NoticeWndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_TIMER && wParam == kNoticeTimer) {
-        DestroyWindow(window);
-        return 0;
-    }
-    if (msg == WM_DESTROY) {
-        KillTimer(window, kNoticeTimer);
-        g_noticeWindow = nullptr;
-        return 0;
-    }
-    return DefWindowProcW(window, msg, wParam, lParam);
-}
-#endif
 
 void ShowRestoreNotice(HWND owner) {
-#ifdef BALANCE_XAML
     if (g_showRestoreNotice) g_showRestoreNotice(owner);
-#else
-    if (g_noticeWindow) return;
-
-    const HINSTANCE instance = GetModuleHandleW(nullptr);
-    WNDCLASSW windowClass{};
-    windowClass.lpfnWndProc = NoticeWndProc;
-    windowClass.hInstance = instance;
-    windowClass.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
-    windowClass.lpszClassName = L"AudioBalanceRestoreNotice";
-    if (!RegisterClassW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
-
-    RECT workArea{};
-    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) return;
-    constexpr int width = 294;
-    constexpr int height = 86;
-    HWND notice = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                                  windowClass.lpszClassName, L"Audio Balance Lock",
-                                  WS_POPUP | WS_BORDER, workArea.right - width - 16,
-                                  workArea.bottom - height - 16, width, height,
-                                  owner, nullptr, instance, nullptr);
-    if (!notice) return;
-    g_noticeWindow = notice;
-    HWND text = CreateWindowExW(0, L"STATIC",
-                                L"Audio Balance Lock\r\nRestored the saved left/right balance.",
-                                WS_CHILD | WS_VISIBLE, 16, 18, width - 32, height - 24,
-                                notice, nullptr, instance, nullptr);
-    if (!text || !SetTimer(notice, kNoticeTimer, 3500, nullptr)) {
-        DestroyWindow(notice);
-        return;
-    }
-    SendMessageW(text, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-    ShowWindow(notice, SW_SHOWNOACTIVATE);
-#endif
 }
 
 void ShowTrayMenu(HWND hwnd) {
-    if (g_balanceWindow) {
-        SetForegroundWindow(g_balanceWindow);
-        return;
-    }
-    if (g_menuOpen) return;
-
-    HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    const bool startAtSignIn = StartsAtSignIn();
-    AppendMenuW(menu, MF_STRING, 1, L"Restore Balance");
-    AppendMenuW(menu, MF_STRING, 2, L"Set Balance...");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (g_showTrayIcon ? MF_CHECKED : MF_UNCHECKED), 5, L"Show tray icon");
-    AppendMenuW(menu, MF_STRING | (g_notifyOnRestore ? MF_CHECKED : MF_UNCHECKED), 6,
-                L"Notify when balance is restored");
-    AppendMenuW(menu, MF_STRING | (startAtSignIn ? MF_CHECKED : MF_UNCHECKED), 7,
-                L"Start at startup");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 4, L"Exit");
-
     POINT position{};
-    GetCursorPos(&position);
-    SetForegroundWindow(hwnd);
-    g_menuOpen = true;
-    const UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                                         position.x, position.y, 0, hwnd, nullptr);
-    DestroyMenu(menu);
-    PostMessageW(hwnd, WM_NULL, 0, 0);
+    if (GetCursorPos(&position)) g_showTrayPopup(hwnd, position.x, position.y);
+}
+
+BALANCE_EXPORT UINT GetTrayOptions() {
+    return (g_showTrayIcon ? 1u : 0u) | (g_notifyOnRestore ? 2u : 0u)
+        | (StartsAtSignIn() ? 4u : 0u);
+}
+
+BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y) {
     switch (selected) {
     case 1:
         if (RestoreBalance() == BalanceResult::Failed)
@@ -900,14 +676,10 @@ void ShowTrayMenu(HWND hwnd) {
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     case 2:
-        ShowBalanceWindow(hwnd, position);
+        ShowBalanceWindow(hwnd, {x, y});
         break;
     case 4:
-#ifdef BALANCE_XAML
         g_shutdownApp();
-#else
-        PostQuitMessage(0);
-#endif
         break;
     case 5:
         if (SetTrayIconVisible(!g_showTrayIcon)) {
@@ -931,13 +703,12 @@ void ShowTrayMenu(HWND hwnd) {
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     case 7:
-        if (!SetStartAtSignIn(!startAtSignIn)) {
+        if (!SetStartAtSignIn(!StartsAtSignIn())) {
             MessageBoxW(hwnd, L"Windows could not update the startup setting.",
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         }
         break;
     }
-    g_menuOpen = false;
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -977,18 +748,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-#ifdef BALANCE_XAML
-BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowBalanceCallback showBalance,
+BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback showBalance,
                                  AppCallback runApp, AppCallback shutdownApp,
-                                 ShowNoticeCallback showNotice) {
+                                 ShowNoticeCallback showNotice, ShowPopupCallback showMenu) {
     const HINSTANCE hInstance = g_nativeModule;
     g_showBalancePopup = showBalance;
+    g_showTrayPopup = showMenu;
     g_shutdownApp = shutdownApp;
     g_showRestoreNotice = showNotice;
-#else
-int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
-    const bool startedWithWindows = lstrcmpiA(commandLine, "--startup") == 0;
-#endif
     const HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\AudioBalanceLock.Tray");
     const DWORD lockError = GetLastError();
     const std::unique_ptr<void, decltype(&CloseHandle)> instanceLock(mutex, CloseHandle);
@@ -1070,33 +837,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);
     }
 
-    int result = 0;
-#ifdef BALANCE_XAML
     runApp();
     EndBalanceEdit();
-#else
-    MSG msg{};
-    while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
-        if (!g_balanceWindow || !IsDialogMessageW(g_balanceWindow, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-#endif
     SetTrayIconVisible(false);
     KillTimer(hwnd, kAudioTimer);
-    if (g_balanceWindow) DestroyWindow(g_balanceWindow);
 
     CleanupAudio();
     if (trayImage) DestroyIcon(trayImage);
     DestroyWindow(hwnd);
     CoUninitialize();
-    return result < 0 ? 1 : 0;
+    return 0;
 }
 
-#ifdef BALANCE_XAML
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) g_nativeModule = instance;
     return TRUE;
 }
-#endif
