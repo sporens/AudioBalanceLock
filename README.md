@@ -7,6 +7,14 @@ Audio Balance Lock is a Windows tray utility that keeps your preferred left/righ
 - **XAML desktop edition** uses the Windows Fluent theme and follows the system light or dark setting. It is available as a single-file build for ARM64, x64, and 32-bit x86. The self-contained build includes .NET. The compact build requires the .NET 10 Desktop Runtime for the same architecture. See the [XAML build instructions](ui/README.md).
 - **Native Win32 edition** is built by the existing GitHub Actions workflow for x64 and ARM64. See the [native build instructions](#build-the-native-win32-edition).
 
+## Screenshots
+
+| Light theme · stereo output | Dark theme · rear speaker controls |
+| --- | --- |
+| <img src="docs/images/balance-light.png" width="360" alt="Audio Balance Lock in light mode with a centered-fill left and right balance slider"> | <img src="docs/images/balance-dark.png" width="360" alt="Audio Balance Lock in dark mode with white labels and separate front balance, rear balance, and front to rear fade sliders"> |
+
+The screenshots show sample balance settings. Rear balance and fade appear only on supported outputs.
+
 ## Use Audio Balance Lock
 
 1. Run `AudioBalanceLock.exe` from a folder you can write to.

@@ -4,7 +4,8 @@
         Title="Balance restored" Width="320" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False" Topmost="True"
-        UseLayoutRounding="True" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        UseLayoutRounding="True" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
         Loaded="PositionNotice">
     <Border CornerRadius="12" Padding="16"
             Background="{DynamicResource ApplicationBackgroundBrush}"

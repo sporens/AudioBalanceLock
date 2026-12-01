@@ -5,6 +5,7 @@
         Title="Audio Balance Lock" Width="448" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" UseLayoutRounding="True"
+        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14">
     <Border x:Name="PopupSurface" CornerRadius="12" Padding="1">
         <Border.Background>
