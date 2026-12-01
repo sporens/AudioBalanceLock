@@ -1,13 +1,29 @@
+# Build the XAML desktop edition
 
-## XAML desktop edition
+The XAML edition uses WPF on .NET 10 and the Windows Fluent theme. Both build formats produce one executable.
 
-The XAML edition uses WPF on .NET 10 and the Fluent system theme. It builds single-file executables for Windows ARM64, x64, and 32-bit x86.
+| Windows target | Architecture flag | Self-contained artifact file | Compact artifact file |
+| --- | --- | --- | --- |
+| Windows on ARM | `arm64` | `AudioBalanceLock-arm64.exe` | `AudioBalanceLock-arm64-Compact.exe` |
+| 64-bit Intel or AMD Windows | `x64` | `AudioBalanceLock-x64.exe` | `AudioBalanceLock-x64-Compact.exe` |
+| 32-bit x86 Windows | `x86` | `AudioBalanceLock-x86.exe` | `AudioBalanceLock-x86-Compact.exe` |
 
-Install the .NET 10 SDK and LLVM-MinGW. Pass the path to LLVM-MinGW's `bin` directory when building.
+The self-contained build includes the .NET runtime. The compact build requires the **.NET 10 Desktop Runtime** for the architecture of the executable.
+
+## Build with GitHub Actions
+
+Open a successful **XAML Windows builds** run and select `AudioBalanceLock-XAML-arm64`, `AudioBalanceLock-XAML-x64`, or `AudioBalanceLock-XAML-x86` under **Artifacts**. Each ZIP contains both executables for that architecture and a `SHA256SUMS.txt` file. The workflow verifies that each build produces one executable for the intended Windows architecture. [XAML Windows builds](https://github.com/sporens/AudioBalanceLock/actions/workflows/build-xaml.yml)
+
+The workflow runs when relevant build inputs change on `main` or in a pull request targeting `main`. To build on demand, choose **Run workflow** on the workflow page. For published downloads, use [GitHub Releases](https://github.com/sporens/AudioBalanceLock/releases).
+
+## Build locally
+
+Install the .NET 10 SDK and download the LLVM-MinGW UCRT archive for your build machine. From the repository root, pass the extracted toolchain's `bin` directory to the script. [LLVM-MinGW release used by CI](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117)
 
 ```powershell
-.\ui\build.ps1 -Architecture x86 -ToolchainDirectory C:\tools\llvm-mingw\bin
-.\ui\build.ps1 -Architecture x86 -FrameworkDependent -ToolchainDirectory C:\tools\llvm-mingw\bin
+$toolchain = 'C:\tools\llvm-mingw\bin'
+.\ui\build.ps1 -Architecture x86 -ToolchainDirectory $toolchain
+.\ui\build.ps1 -Architecture x86 -FrameworkDependent -ToolchainDirectory $toolchain
 ```
 
-The self-contained build is placed in `releases\xaml-single-x86`. The compact build is placed in `releases\xaml-compact-x86` and requires the x86 .NET 10 Desktop Runtime. Use `-Architecture x64` or `-Architecture arm64` for those platforms.
+The first command writes `releases\xaml-single-x86\AudioBalanceLock.exe`. The second writes `releases\xaml-compact-x86\AudioBalanceLock.exe`. Replace `x86` with `x64` or `arm64` to target another architecture. Pass `-OutputDirectory` to choose a different destination.
