@@ -2,6 +2,11 @@
 
 Audio Balance Lock is a Windows tray utility that keeps your preferred left/right audio balance on one output device. It gives you a slider in the system tray and reapplies the saved balance when Windows reports a volume change.
 
+## Choose an edition
+
+- **XAML desktop edition** uses the Windows Fluent theme and follows the system light or dark setting. It is available as a single-file build for ARM64, x64, and 32-bit x86. The self-contained build includes .NET. The compact build requires the .NET 10 Desktop Runtime for the same architecture. See the [XAML build instructions](ui/README.md).
+- **Native Win32 edition** is built by the existing GitHub Actions workflow for x64 and ARM64. See the [native build instructions](#build-the-native-win32-edition).
+
 ## Use Audio Balance Lock
 
 1. Run `AudioBalanceLock.exe` from a folder you can write to.
@@ -11,11 +16,18 @@ Audio Balance Lock is a Windows tray utility that keeps your preferred left/righ
 
 Use **Restore Balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored** or hide the tray icon. If you hide it, run the executable again to open the menu. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at startup** before removing or moving the executable.
 
-On `main`, the app scales the first two channels to the current Windows master volume using the saved left/right ratio. For example, a 1:2 ratio gives 40% left and 80% right at 80% master volume, then 15% left and 30% right at 30% master volume. The v1.0.0 release uses the earlier absolute channel level behavior. Builds with ratio locking are available under [GitHub Actions](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml).
+The app scales the front left and right channels to the current Windows master volume using the saved left/right ratio. For example, a 1:2 ratio gives 40% left and 80% right at 80% master volume, then 15% left and 30% right at 30% master volume. The v1.0.0 release uses the earlier absolute channel level behavior. Builds with ratio locking are available under [GitHub Actions](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml).
 
-The app saves settings in `bal.txt` next to the executable. **Windows default output** selects the default device when the app opens that output. If you switch the Windows default while the app is running, reselect it in **Set Balance...** or restart the app.
+The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the XAML edition follows changes to the default output. In the native Win32 edition, reselect the output or restart the app after changing the Windows default.
 
-## Build from source
+### XAML controls
+
+- Drag a slider or scroll while hovering over it. Each wheel notch moves the slider by five points. The fill extends from center toward the selected side.
+- Rear left/right balance and front/rear fade appear when the selected output reports a supported rear speaker pair. Stereo outputs show only channel balance.
+- The popup stays on top. Clicking outside dismisses it and rolls back unapplied changes, just like **Cancel**.
+- When notifications are enabled, **Balance restored** appears in the upper-right corner and dismisses itself after 3.5 seconds.
+
+## Build the native Win32 edition
 
 Install Visual Studio or Visual Studio Build Tools with the Desktop development with C++ workload, Windows SDK, and the ARM64 C++ tools if targeting ARM64. Open the x64 Native Tools Command Prompt for x64, or the x64-to-ARM64 Cross Tools Command Prompt for ARM64, and run from the project directory.
 
