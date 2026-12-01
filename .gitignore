@@ -7,3 +7,8 @@
 *.obj
 *.res
 /bal.txt
+*.pdb
+*.ilk
+*.idb
+*.nativecodeanalysis.xml
+*.sarif

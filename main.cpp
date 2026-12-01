@@ -16,13 +16,6 @@
 
 #include "app-resource.h"
 
-#ifdef _MSC_VER
-#pragma comment(lib, "Ole32.lib")
-#pragma comment(lib, "Shell32.lib")
-#pragma comment(lib, "Comctl32.lib")
-#pragma comment(lib, "Advapi32.lib")
-#endif
-
 // Global State
 std::wstring g_savedDeviceId = L"default";
 float g_savedLeft = 1.0f;
@@ -304,7 +297,8 @@ bool SetStartAtSignIn(bool enabled) {
 void SaveConfig() {
     const auto path = ConfigPath();
     if (path.empty()) return;
-    FILE* f = _wfopen(path.c_str(), L"w");
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"w") != 0) return;
     if (f) {
         fwprintf(f, L"%ls %f %f %d %d %d %d\n", g_savedDeviceId.c_str(), g_savedLeft, g_savedRight,
                  g_showTrayIcon ? 1 : 0, g_notifyOnRestore ? 1 : 0, g_savedRearPosition, g_savedFade);
@@ -856,7 +850,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     const auto config = ConfigPath();
-    FILE* f = config.empty() ? nullptr : _wfopen(config.c_str(), L"r");
+    FILE* f = nullptr;
+    if (!config.empty()) _wfopen_s(&f, config.c_str(), L"r");
     if (f) {
         wchar_t devBuf[256]{};
         float left = 0.0f;
@@ -865,7 +860,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
         int notifyOnRestore = 1;
         int rearPosition = 101;
         int fade = 0;
-        const int fields = fwscanf(f, L"%255ls %f %f %d %d %d %d", devBuf, &left, &right,
+        const int fields = fwscanf_s(f, L"%255ls %f %f %d %d %d %d", devBuf,
+                                   static_cast<unsigned>(sizeof(devBuf) / sizeof(devBuf[0])), &left, &right,
                                    &showTrayIcon, &notifyOnRestore, &rearPosition, &fade);
         if (fields >= 7 && fade >= -100 && fade <= 100) g_savedFade = fade;
         if (fields >= 6 && rearPosition >= -100 && rearPosition <= 100) {
@@ -908,7 +904,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
     HICON trayImage = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_AUDIO_BALANCE),
                                                  IMAGE_ICON, iconWidth, iconHeight, 0));
     g_trayIcon.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
-    lstrcpyW(g_trayIcon.szTip, L"Audio Balance Lock");
+    lstrcpynW(g_trayIcon.szTip, L"Audio Balance Lock", static_cast<int>(sizeof(g_trayIcon.szTip) / sizeof(g_trayIcon.szTip[0])));
     const bool iconVisible = g_showTrayIcon && SetTrayIconVisible(true);
     if (!iconVisible && !startedWithWindows) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);

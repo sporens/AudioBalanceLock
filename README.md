@@ -17,24 +17,17 @@ The app saves settings in `bal.txt` next to the executable. **Windows default ou
 
 ## Build from source
 
-Use PowerShell on Windows with LLVM-MinGW installed. Set `$toolchain` to the root of your LLVM-MinGW installation and run the following from the project directory. Use `aarch64` for ARM64 or `x86_64` for x64.
+Install Visual Studio or Visual Studio Build Tools with the Desktop development with C++ workload, Windows SDK, and the ARM64 C++ tools if targeting ARM64. Open the x64 Native Tools Command Prompt for x64, or the x64-to-ARM64 Cross Tools Command Prompt for ARM64, and run from the project directory.
 
-```powershell
-$toolchain = 'C:\path\to\llvm-mingw'
-$target = 'aarch64'
-$bin = Join-Path $toolchain 'bin'
-New-Item -ItemType Directory -Force build | Out-Null
-
-& "$bin\llvm-rc.exe" /FO build\app.res app.rc
-if ($LASTEXITCODE -ne 0) { throw 'Resource compilation failed.' }
-
-& "$bin\$target-w64-mingw32-clang++.exe" -std=c++17 -Wall -Wextra -DUNICODE -D_UNICODE `
-    -mwindows -static -Os -DNDEBUG -s main.cpp build\app.res `
-    -o build\AudioBalanceLock.exe -lole32 -lshell32 -luuid -lcomctl32 -ladvapi32
-if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+```bat
+if not exist build mkdir build
+rc.exe /nologo /fo build\app.res app.rc
+if errorlevel 1 exit /b 1
+cl.exe /nologo /std:c++17 /EHsc /W4 /O2 /MT /GS /sdl /guard:cf /analyze /DNDEBUG /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 /Fobuild\main.obj /Febuild\AudioBalanceLock.exe main.cpp build\app.res /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF ole32.lib shell32.lib uuid.lib comctl32.lib advapi32.lib user32.lib gdi32.lib
+if errorlevel 1 exit /b 1
 ```
 
-The executable is written to `build\AudioBalanceLock.exe`. The build embeds the icon and application manifest.
+The executable is written to `build\AudioBalanceLock.exe`. MSVC links the C++ runtime statically and embeds the icon and application manifest from the resource file. GitHub Actions uses the preinstalled MSVC toolchain for x64 and ARM64, runs static analysis, and checks the executable architecture and security flags. Release assets are staged for security review.
 
 ## License
 
