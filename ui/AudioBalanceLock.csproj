@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <StartupObject>AudioBalanceLock.Program</StartupObject>
+    <ApplicationIcon>../app.ico</ApplicationIcon>
+    <ApplicationManifest>../app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(NativeTrayPath)" Link="AudioBalanceNative.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+          Condition="'$(NativeTrayPath)' != ''" />
+  </ItemGroup>
+</Project>

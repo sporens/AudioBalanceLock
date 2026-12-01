@@ -1,0 +1,67 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:AudioBalanceLock">
+    <local:CenterFillGeometry x:Key="CenterFillGeometry" />
+
+    <Style x:Key="CenterFillSlider" TargetType="Slider">
+        <Setter Property="Height" Value="32" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Slider">
+                    <Grid x:Name="Root" Background="Transparent">
+                        <!-- Inset by half the thumb width so both ends match the thumb's travel. -->
+                        <Grid Margin="10,0" IsHitTestVisible="False">
+                            <Border Height="4" CornerRadius="2" VerticalAlignment="Center"
+                                    Background="{DynamicResource ControlStrongFillColorDefaultBrush}" />
+                            <Border Width="2" Height="12" CornerRadius="1"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Background="{DynamicResource ControlStrongFillColorDefaultBrush}" />
+                            <Path x:Name="CenterFill" Height="4" Stretch="None" VerticalAlignment="Center"
+                                  Fill="{DynamicResource AccentFillColorDefaultBrush}">
+                                <Path.Data>
+                                    <MultiBinding Converter="{StaticResource CenterFillGeometry}">
+                                        <Binding RelativeSource="{RelativeSource Self}" Path="ActualWidth" />
+                                        <Binding RelativeSource="{RelativeSource TemplatedParent}" Path="Minimum" />
+                                        <Binding RelativeSource="{RelativeSource TemplatedParent}" Path="Maximum" />
+                                        <Binding RelativeSource="{RelativeSource TemplatedParent}" Path="Value" />
+                                        <Binding RelativeSource="{RelativeSource TemplatedParent}" Path="IsDirectionReversed" />
+                                    </MultiBinding>
+                                </Path.Data>
+                            </Path>
+                        </Grid>
+                        <Track x:Name="PART_Track" IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+                            <Track.Thumb>
+                                <Thumb Width="20" Height="20">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Grid>
+                                                <Ellipse Fill="{DynamicResource ControlSolidFillColorDefaultBrush}"
+                                                         Stroke="{DynamicResource ControlStrongFillColorDefaultBrush}" />
+                                                <Ellipse x:Name="ThumbCenter" Margin="5"
+                                                         Fill="{DynamicResource AccentFillColorDefaultBrush}" />
+                                            </Grid>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ThumbCenter" Property="Margin" Value="4" />
+                                                </Trigger>
+                                                <Trigger Property="IsDragging" Value="True">
+                                                    <Setter TargetName="ThumbCenter" Property="Margin" Value="6" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Root" Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>
