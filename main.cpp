@@ -64,7 +64,10 @@ HWND g_balanceWindow = nullptr;
 constexpr GUID kBalanceChange = {0x64a19e42, 0x4fa6, 0x4e9f, {0xa8, 0x66, 0xd7, 0x91, 0x50, 0xe4, 0x68, 0x20}};
 
 bool SetBalanceLevels(IAudioEndpointVolume* volume, float left, float right, UINT first = 0) {
-    if (!volume) return false;
+    if (!volume || !std::isfinite(left) || !std::isfinite(right)
+        || left < 0.0f || left > 1.0f || right < 0.0f || right > 1.0f) return false;
+    UINT channels = 0;
+    if (FAILED(volume->GetChannelCount(&channels)) || first >= channels || channels - first < 2) return false;
     bool restored = false;
     const float levels[] = {left, right};
     for (UINT channel = 0; channel < 2; ++channel) {
@@ -133,7 +136,7 @@ bool ApplySpeakerBalance(IAudioEndpointVolume* volume, int rear, float left, flo
     const float rearLeft = 1.0f - (std::max)(offset, 0.0f);
     const float rearRight = 1.0f + (std::min)(offset, 0.0f);
     const float frontPeak = (std::max)(left, right);
-    const float fadeFraction = static_cast<float>(fade) / 100.0f;
+    const float fadeFraction = static_cast<float>(std::clamp(fade, -100, 100)) / 100.0f;
     const float frontLevel = master * (1.0f - (std::max)(fadeFraction, 0.0f));
     const float rearLevel = master * (1.0f + (std::min)(fadeFraction, 0.0f));
     const bool frontChanged = SetBalanceLevels(volume,
@@ -274,7 +277,8 @@ std::filesystem::path ExecutablePath() {
 }
 
 std::filesystem::path ConfigPath() {
-    return ExecutablePath().parent_path() / L"bal.txt";
+    const auto executable = ExecutablePath();
+    return executable.empty() ? std::filesystem::path{} : executable.parent_path() / L"bal.txt";
 }
 
 bool StartsAtSignIn() {
@@ -298,7 +302,9 @@ bool SetStartAtSignIn(bool enabled) {
 }
 
 void SaveConfig() {
-    FILE* f = _wfopen(ConfigPath().c_str(), L"w");
+    const auto path = ConfigPath();
+    if (path.empty()) return;
+    FILE* f = _wfopen(path.c_str(), L"w");
     if (f) {
         fwprintf(f, L"%ls %f %f %d %d %d %d\n", g_savedDeviceId.c_str(), g_savedLeft, g_savedRight,
                  g_showTrayIcon ? 1 : 0, g_notifyOnRestore ? 1 : 0, g_savedRearPosition, g_savedFade);
@@ -828,6 +834,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
+    if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS)) return 1;
     const bool startedWithWindows = lstrcmpiA(commandLine, "--startup") == 0;
     const std::unique_ptr<void, decltype(&CloseHandle)> instanceLock(
         CreateMutexW(nullptr, FALSE, L"Local\\AudioBalanceLock.Tray"), CloseHandle);
@@ -848,7 +855,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
     }
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
-    FILE* f = _wfopen(ConfigPath().c_str(), L"r");
+    const auto config = ConfigPath();
+    FILE* f = config.empty() ? nullptr : _wfopen(config.c_str(), L"r");
     if (f) {
         wchar_t devBuf[256]{};
         float left = 0.0f;
@@ -895,15 +903,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR commandLine, int) {
     g_trayIcon.uID = 1;
     g_trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_trayIcon.uCallbackMessage = kTrayMessage;
-    const auto iconPath = ConfigPath().parent_path() / L"app.ico";
     const int iconWidth = GetSystemMetrics(SM_CXSMICON);
     const int iconHeight = GetSystemMetrics(SM_CYSMICON);
-    HICON trayImage = static_cast<HICON>(LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON,
-                                                   iconWidth, iconHeight, LR_LOADFROMFILE));
-    if (!trayImage) {
-        trayImage = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_AUDIO_BALANCE),
+    HICON trayImage = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_AUDIO_BALANCE),
                                                  IMAGE_ICON, iconWidth, iconHeight, 0));
-    }
     g_trayIcon.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
     lstrcpyW(g_trayIcon.szTip, L"Audio Balance Lock");
     const bool iconVisible = g_showTrayIcon && SetTrayIconVisible(true);
