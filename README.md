@@ -13,6 +13,18 @@ Audio Balance Lock saves your preferred ratio and listens for volume changes on 
 - **XAML desktop edition** uses the Windows Fluent theme and follows the system light or dark setting. It is available as a single-file build for ARM64, x64, and 32-bit x86. The self-contained build includes .NET. The compact build requires the .NET 10 Desktop Runtime for the same architecture. See the [XAML build instructions](ui/README.md).
 - **Native Win32 edition** is built by the existing GitHub Actions workflow for x64 and ARM64. See the [native build instructions](#build-the-native-win32-edition).
 
+## Downloads and automated builds
+
+- For a published version, open [GitHub Releases](https://github.com/sporens/AudioBalanceLock/releases).
+- For a recent build, open a successful GitHub Actions run and download the ZIP under **Artifacts**.
+
+| Workflow | Windows targets | Artifacts |
+| --- | --- | --- |
+| [XAML Windows builds](https://github.com/sporens/AudioBalanceLock/actions/workflows/build-xaml.yml) | ARM64, x64, 32-bit x86 | `AudioBalanceLock-XAML-<arch>` includes the self-contained and compact executables plus `SHA256SUMS.txt`. |
+| [Windows build](https://github.com/sporens/AudioBalanceLock/actions/workflows/build.yml) | ARM64, x64 | `AudioBalanceLock-<arch>` includes the native Win32 executable. |
+
+The XAML workflow runs for relevant changes pushed to `main` and pull requests targeting `main`. You can also start it from **Actions → XAML Windows builds → Run workflow**. For local builds and exact filenames, see the [XAML build guide](ui/README.md).
+
 ## Screenshots
 
 | Light theme · stereo output | Dark theme · rear speaker controls |
