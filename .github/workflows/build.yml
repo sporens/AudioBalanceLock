@@ -79,19 +79,58 @@ jobs:
           pattern: AudioBalanceLock-*
           merge-multiple: true
           path: release
-      - name: Attach standalone binaries to draft release
+      - name: Generate release notes and attach standalone binaries
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
           cd release
           sha256sum AudioBalanceLock-x64.exe AudioBalanceLock-arm64.exe > SHA256SUMS.txt
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             test "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)" = true
-          else
-            gh release create "$RELEASE_TAG" --repo "$GH_REPO" --verify-tag --draft --title "$RELEASE_TAG" --notes "Binaries pending security review."
           fi
-          gh release upload "$RELEASE_TAG" AudioBalanceLock-x64.exe AudioBalanceLock-arm64.exe SHA256SUMS.txt --repo "$GH_REPO"
+
+          # GitHub compares this tag with the preceding release.
+          gh api --method POST "repos/$GH_REPO/releases/generate-notes" \
+            -f tag_name="$RELEASE_TAG" --jq .body > generated-notes.md
+
+          {
+            printf '## Audio Balance Lock %s\n\n' "$RELEASE_TAG"
+            printf 'Windows tray utility for maintaining your preferred audio balance.\n\n'
+            printf '## Changes\n\n'
+            cat generated-notes.md
+            printf '\n\n'
+            cat <<'NOTES'
+          ## Downloads and installation
+
+          | Asset | Intended system |
+          | --- | --- |
+          | `AudioBalanceLock-x64.exe` | 64-bit Intel or AMD Windows PCs |
+          | `AudioBalanceLock-arm64.exe` | Windows on ARM |
+          | `SHA256SUMS.txt` | SHA-256 integrity checks for both executables |
+
+          No installer or separate Visual C++ runtime is required. After security review, download the executable matching your system, place it in a writable folder, and open it. Use the tray menu to configure your audio balance. Startup is optional.
+
+          ## Build and security status
+
+          - Both MSVC architecture builds and executable-header checks passed.
+          - Static analysis is enabled; passing compilation does not establish that there are no security defects.
+          - ASLR, high-entropy VA, DEP and Control Flow Guard flags were checked.
+          - SHA-256 checksums are included for integrity verification, not malware certification.
+          - Authenticode signing and independent malware verification have not been established. Draft pending security review.
+          NOTES
+            printf '\n[GitHub Actions build](%s)\n' "$BUILD_RUN_URL"
+          } > release-notes.md
+
+          title="Audio Balance Lock $RELEASE_TAG"
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --title "$title" --notes-file release-notes.md --draft
+          else
+            gh release create "$RELEASE_TAG" --repo "$GH_REPO" --verify-tag --draft --title "$title" --notes-file release-notes.md
+          fi
+          gh release upload "$RELEASE_TAG" AudioBalanceLock-x64.exe AudioBalanceLock-arm64.exe SHA256SUMS.txt --repo "$GH_REPO" --clobber
