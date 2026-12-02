@@ -31,8 +31,10 @@ try {
 
     $nativeArgs = @(
         '-std=c++17', '-Wall', '-Wextra', '-Os', '-shared', '-static', '-s',
-        '-DUNICODE', '-D_UNICODE', 'ui/native/main.cpp', $resource, '-o', $nativeDll,
-        '-lole32', '-lshell32', '-luuid', '-ladvapi32', '-lgdi32'
+        '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
+        'ui/native/main.cpp', 'ui/native/window_balance.cpp',
+        $resource, '-o', $nativeDll,
+        '-lole32', '-lshell32', '-luuid', '-ladvapi32', '-lgdi32', '-ldwmapi'
     )
     & "$toolchain\$target-w64-mingw32-clang++.exe" @nativeArgs
     if ($LASTEXITCODE) { throw 'Building the native tray library failed.' }

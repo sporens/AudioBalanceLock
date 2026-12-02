@@ -30,6 +30,8 @@ public partial class TrayMenuWindow : Window
             Setting(TrayCommand.ToggleNotifications, "Notify when balance is restored",
                 options.HasFlag(TrayOptions.Notify)),
             Setting(TrayCommand.ToggleStartup, "Start at sign-in", options.HasFlag(TrayOptions.Startup)),
+            Setting(TrayCommand.ToggleWindowBalance, "Balance audio by window position",
+                options.HasFlag(TrayOptions.PanWindows)),
             new MenuEntry(TrayCommand.Exit, "Exit", "\uE8BB", StartsGroup: true)
         };
     }

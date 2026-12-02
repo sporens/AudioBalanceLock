@@ -1,6 +1,6 @@
 # Audio Balance Lock
 
-Audio Balance Lock is a Windows tray utility that keeps your preferred left/right audio balance on one output device. It gives you a slider in the system tray and reapplies the saved balance when Windows reports a volume change.
+Audio Balance Lock is a Windows tray utility that keeps your preferred left/right audio balance on one output device. It gives you a slider in the system tray and reapplies the saved balance when Windows reports a volume change. It can also pan stereo apps as you move their windows across the desktop.
 
 ## Why use a balance lock?
 
@@ -36,6 +36,16 @@ The screenshots show sample balance settings. Rear balance and fade appear only 
 Right-click the tray icon to open the menu. Choose **Restore balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored** or hide the tray icon. If you hide it, run the executable again to open the menu. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
 
 The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the app follows changes to the default output.
+
+### Balance audio by window position
+
+Right-click the tray icon and enable **Balance audio by window position**. This setting is off by default and applies to stereo audio sessions on the selected output.
+
+Audio Balance Lock reads the display layout from Windows and uses the center of the primary display as the neutral point. Move a window to the left of that point and its sound shifts left. Move it to the right and its sound shifts right. For example, if your primary display is on the right, a window on the other display pans left. Changes to the primary display are picked up automatically.
+
+Window panning layers on top of your saved output balance by reducing the app's opposite channel. At the neutral point, you hear the saved output balance with the app's original channel levels. Turning the feature off or exiting normally restores those levels.
+
+The feature follows one visible window owned by the audio session's process. Windows that share a session also share its balance. A newly playing app can take up to three seconds to pick up.
 
 ### Popup controls
 

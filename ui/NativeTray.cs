@@ -16,7 +16,8 @@ internal enum TrayOptions : uint
 {
     ShowIcon = 1,
     Notify = 2,
-    Startup = 4
+    Startup = 4,
+    PanWindows = 8
 }
 
 internal enum TrayCommand : uint
@@ -26,7 +27,8 @@ internal enum TrayCommand : uint
     Exit = 4,
     ToggleIcon = 5,
     ToggleNotifications = 6,
-    ToggleStartup = 7
+    ToggleStartup = 7,
+    ToggleWindowBalance = 8
 }
 
 internal static class NativeTray

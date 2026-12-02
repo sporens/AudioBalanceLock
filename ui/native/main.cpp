@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../../app-resource.h"
+#include "window_balance.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "Ole32.lib")
@@ -44,6 +45,7 @@ UINT g_taskbarCreated = 0;
 bool g_iconAdded = false;
 bool g_showTrayIcon = true;
 bool g_notifyOnRestore = true;
+bool g_panWindows = false;
 
 using ShowPopupCallback = void (*)(HWND, LONG, LONG);
 using ShowNoticeCallback = void (*)(HWND);
@@ -324,7 +326,7 @@ bool SetStartAtSignIn(bool enabled) {
 }
 
 bool SaveConfig(const std::wstring& deviceId, float left, float right,
-                bool showTrayIcon, bool notifyOnRestore, int rearBalance, int fade) {
+                bool showTrayIcon, bool notifyOnRestore, int rearBalance, int fade, bool panWindows) {
     const auto path = ConfigPath();
     if (path.empty()) return false;
     wchar_t temporary[MAX_PATH]{};
@@ -333,8 +335,8 @@ bool SaveConfig(const std::wstring& deviceId, float left, float right,
     FILE* file = _wfopen(temporary, L"w");
     bool saved = false;
     if (file) {
-        saved = fwprintf(file, L"%ls %f %f %d %d %d %d\n", deviceId.c_str(), left, right,
-                         showTrayIcon ? 1 : 0, notifyOnRestore ? 1 : 0, rearBalance, fade) >= 0
+        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d\n", deviceId.c_str(), left, right,
+                         showTrayIcon ? 1 : 0, notifyOnRestore ? 1 : 0, rearBalance, fade, panWindows ? 1 : 0) >= 0
              && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }
@@ -344,9 +346,9 @@ bool SaveConfig(const std::wstring& deviceId, float left, float right,
     return false;
 }
 
-bool SaveTrayPreferences(bool showTrayIcon, bool notifyOnRestore) {
+bool SaveTrayPreferences(bool showTrayIcon, bool notifyOnRestore, bool panWindows) {
     return SaveConfig(g_savedDeviceId, g_savedLeft, g_savedRight, showTrayIcon, notifyOnRestore,
-                      g_savedRearBalance, g_savedFade);
+                      g_savedRearBalance, g_savedFade, panWindows);
 }
 
 std::vector<OutputDevice> GetOutputDevices() {
@@ -423,6 +425,7 @@ BalanceResult ApplyPreviewBalance() {
 
 void RefreshAudioEndpoint(HWND owner) {
     IMMDevice* device = FindActiveEndpoint(g_savedDeviceId);
+    if (g_panWindows) WindowBalance::Refresh(device);
     if (SameEndpoint(device, g_pCurrentDevice)) {
         device->Release();
         return;
@@ -567,7 +570,8 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     SliderRatio(position, left, right);
     const bool applied = ApplyBalanceRatio(g_preview.volume, left, right, g_preview.rearChannel,
                                           rearBalance, fade) != BalanceResult::Failed;
-    if (!applied || !SaveConfig(deviceId, left, right, g_showTrayIcon, g_notifyOnRestore, rearBalance, fade)) {
+    if (!applied || !SaveConfig(deviceId, left, right, g_showTrayIcon, g_notifyOnRestore,
+                                rearBalance, fade, g_panWindows)) {
         g_preview.volume->UnregisterControlChangeNotify(callback);
         callback->Release();
         g_preview.adjusting = true;
@@ -582,6 +586,7 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     g_savedRearBalance = rearBalance;
     g_savedFade = fade;
     EndBalancePreview(false);
+    if (g_panWindows) WindowBalance::Refresh(g_pCurrentDevice);
     return CommitResult::Success;
 }
 
@@ -665,7 +670,7 @@ void ShowTrayMenu(HWND hwnd) {
 
 BALANCE_EXPORT UINT GetTrayOptions() {
     return (g_showTrayIcon ? 1u : 0u) | (g_notifyOnRestore ? 2u : 0u)
-        | (StartsAtSignIn() ? 4u : 0u);
+        | (StartsAtSignIn() ? 4u : 0u) | (g_panWindows ? 8u : 0u);
 }
 
 BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y) {
@@ -683,7 +688,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         break;
     case 5:
         if (SetTrayIconVisible(!g_showTrayIcon)) {
-            if (SaveTrayPreferences(!g_showTrayIcon, g_notifyOnRestore)) {
+            if (SaveTrayPreferences(!g_showTrayIcon, g_notifyOnRestore, g_panWindows)) {
                 g_showTrayIcon = !g_showTrayIcon;
             } else {
                 SetTrayIconVisible(g_showTrayIcon);
@@ -696,7 +701,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         }
         break;
     case 6:
-        if (SaveTrayPreferences(g_showTrayIcon, !g_notifyOnRestore))
+        if (SaveTrayPreferences(g_showTrayIcon, !g_notifyOnRestore, g_panWindows))
             g_notifyOnRestore = !g_notifyOnRestore;
         else
             MessageBoxW(hwnd, L"Could not save the notification setting. Check write access to the app folder.",
@@ -708,6 +713,26 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         }
         break;
+    case 8: {
+        const bool enable = !g_panWindows;
+        if (enable && !WindowBalance::Start(hwnd)) {
+            MessageBoxW(hwnd, L"Windows could not start tracking window positions.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            break;
+        }
+        if (!SaveTrayPreferences(g_showTrayIcon, g_notifyOnRestore, enable)) {
+            if (enable) WindowBalance::Stop();
+            MessageBoxW(hwnd, L"Could not save the window balance setting. Check write access to the app folder.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            break;
+        }
+        g_panWindows = enable;
+        if (enable)
+            RefreshAudioEndpoint(hwnd);
+        else
+            WindowBalance::Stop();
+        break;
+    }
     }
 }
 
@@ -734,6 +759,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             CleanupAudio();
             g_preview.targetsLockedDevice = false;
         }
+        return 0;
+    }
+    if (msg == WM_DISPLAYCHANGE) WindowBalance::DisplayChanged();
+    if (msg == WM_TIMER && wParam == WindowBalance::MoveTimer) {
+        WindowBalance::UpdatePositions();
         return 0;
     }
     if (msg == WM_TIMER && wParam == kAudioTimer) {
@@ -784,8 +814,9 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         int notifyOnRestore = 1;
         int rearBalance = kNoRearBalance;
         int fade = 0;
-        const int fields = fwscanf(f, L"%255ls %f %f %d %d %d %d", devBuf, &left, &right,
-                                   &showTrayIcon, &notifyOnRestore, &rearBalance, &fade);
+        int panWindows = 0;
+        const int fields = fwscanf(f, L"%255ls %f %f %d %d %d %d %d", devBuf, &left, &right,
+                                   &showTrayIcon, &notifyOnRestore, &rearBalance, &fade, &panWindows);
         if (fields >= 3
             && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f) {
             g_savedDeviceId = devBuf;
@@ -796,6 +827,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         }
         if (fields >= 4) g_showTrayIcon = showTrayIcon != 0;
         if (fields >= 5) g_notifyOnRestore = notifyOnRestore != 0;
+        if (fields >= 8) g_panWindows = panWindows == 1;
         fclose(f);
     }
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -813,6 +845,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         CoUninitialize();
         return 1;
     }
+    if (g_panWindows) WindowBalance::Start(hwnd);
     RefreshAudioEndpoint(hwnd);
     SetTimer(hwnd, kAudioTimer, 3000, nullptr);
 
@@ -841,7 +874,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     EndBalanceEdit();
     SetTrayIconVisible(false);
     KillTimer(hwnd, kAudioTimer);
-
+    WindowBalance::Stop();
     CleanupAudio();
     if (trayImage) DestroyIcon(trayImage);
     DestroyWindow(hwnd);

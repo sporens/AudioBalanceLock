@@ -27,3 +27,9 @@ $toolchain = 'C:\tools\llvm-mingw\bin'
 ```
 
 The first command writes `releases\xaml-single-x86\AudioBalanceLock.exe`. The second writes `releases\xaml-compact-x86\AudioBalanceLock.exe`. Replace `x86` with `x64` or `arm64` to target another architecture. Pass `-OutputDirectory` to choose a different destination.
+
+The tray's native Windows library is bundled into the executable. Run the executable from the output directory for the architecture and edition you chose.
+
+## Check window panning
+
+On Windows, play stereo audio in an app with a visible window and enable **Balance audio by window position** from the tray menu. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the tray setting off and confirm that playback returns to its previous balance.
