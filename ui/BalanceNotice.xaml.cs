@@ -4,15 +4,16 @@ using System.Windows.Threading;
 
 namespace AudioBalanceLock;
 
-public partial class RestoreNotice : Window
+public partial class BalanceNotice : Window
 {
     private readonly DispatcherTimer dismissTimer;
 
-    public RestoreNotice()
+    internal BalanceNotice(string title, string message)
     {
         dismissTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
         dismissTimer.Tick += (_, _) => Close();
         InitializeComponent();
+        UpdateMessage(title, message);
     }
 
     internal void UpdateMessage(string title, string message)
@@ -22,6 +23,7 @@ public partial class RestoreNotice : Window
         NoticeMessage.Text = message;
         if (IsLoaded)
         {
+            // Repeated adjustments reuse the existing notice and restart its dismissal timer.
             dismissTimer.Stop();
             dismissTimer.Start();
         }

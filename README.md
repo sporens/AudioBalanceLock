@@ -47,7 +47,7 @@ Window panning layers on top of your saved output balance by reducing the app's 
 
 To adjust the effect, exit the tray app and edit `windowPanStrength=75` in `bal.txt` next to the executable, then relaunch. The number is the maximum percentage reduction of the opposite channel. Use a whole number from `0` for no change to `100` to mute the opposite channel at the far edge. The default is `75`.
 
-The feature follows one visible window owned by the audio session's process. Windows that share a session also share its balance. A newly playing app can take up to three seconds to pick up.
+The feature follows one window per audio session. It can match hosted windows and audio helper processes to their app window. Windows that share a session also share its balance. Newly playing apps are picked up at the end of a drag or during the next periodic refresh.
 
 ### Popup controls
 

@@ -56,6 +56,7 @@ public partial class BalanceWindow : Window
         {
             if (clickedWindow == handle) return;
 
+            // The output dropdown owns a separate HWND even though it belongs to this window.
             if (OutputPicker.IsDropDownOpen &&
                 OutputPicker.Template.FindName("PART_Popup", OutputPicker) is Popup { Child: { } child } &&
                 PresentationSource.FromVisual(child) is HwndSource source &&
@@ -96,6 +97,7 @@ public partial class BalanceWindow : Window
 
     private void UpdateControls(bool available, int front, int rear, int fade)
     {
+        // Programmatic slider changes must not preview values on the newly selected device.
         loadingControls = true;
         bool supportsRear = available && rear != NoRearBalance;
         FrontBalance.Heading = supportsRear ? "Front balance" : "Channel balance";

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace AudioBalanceLock;
 
+// Keep these values aligned with the native tray contract in native/main.cpp.
 internal enum ApplyBalanceResult
 {
     Success,
@@ -65,6 +66,7 @@ internal static class NativeTray
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BalanceDeviceCount();
 
+    // The returned string belongs to the native list and is valid until EndBalanceEdit.
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint BalanceDeviceName(int index);
 

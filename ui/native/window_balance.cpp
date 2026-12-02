@@ -1,4 +1,5 @@
 #include "window_balance.h"
+#include "com_ptr.h"
 
 #include <audioclient.h>
 #include <audiopolicy.h>
@@ -16,12 +17,6 @@
 namespace WindowBalance {
 namespace {
 
-struct ReleaseCom {
-    void operator()(IUnknown* object) const { object->Release(); }
-};
-
-template<class T> using ComPtr = std::unique_ptr<T, ReleaseCom>;
-using ComString = std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)>;
 using Stereo = std::array<float, 2>;
 
 constexpr GUID kPanChange = {0xf1079574, 0xfcbb, 0x4d1d, {0x9b, 0xa6, 0x34, 0x4b, 0x13, 0x57, 0x2a, 0x1b}};
@@ -31,39 +26,42 @@ struct Session {
     DWORD process;
     ComPtr<IChannelAudioVolume> volume;
     HWND window = nullptr;
-    DWORD parent = 0;
+    DWORD parentProcess = 0;
     bool seen = true;
     bool active = true;
     bool moved = false;
-    int position = 0;
-    Stereo original{};
-    Stereo applied{};
+    int pan = 0;
+    Stereo originalLevels{};
+    Stereo appliedLevels{};
 
-    bool ApplyPan(int next) {
-        if (next == position) return false;
+    // Report a change only when Windows accepted a write to the session.
+    bool ApplyPan(int targetPan) {
+        if (targetPan == pan) return false;
         UINT32 channels = 0;
         Stereo current{};
         if (FAILED(volume->GetChannelCount(&channels)) || channels != current.size()
             || FAILED(volume->GetAllVolumes(channels, current.data()))) return false;
 
-        // Pick up external changes before moving, and avoid reverting them on restore.
+        // Recover the unpanned baseline for channels we last wrote. Keep any external
+        // changes so dragging and restoring don't overwrite another app's volume update.
         Stereo baseline = current;
-        if (position != 0) {
+        if (pan != 0) {
             for (size_t i = 0; i < baseline.size(); ++i) {
-                if (std::fabs(current[i] - applied[i]) < 0.0001f) baseline[i] = original[i];
+                if (std::fabs(current[i] - appliedLevels[i]) < 0.0001f) baseline[i] = originalLevels[i];
             }
         }
         Stereo levels = baseline;
-        if (next != 0) levels[next > 0 ? 0 : 1] *= 1.0f - std::abs(next) / 100.0f;
+        if (targetPan != 0) levels[targetPan > 0 ? 0 : 1] *= 1.0f - std::abs(targetPan) / 100.0f;
         const bool changed = levels != current;
         if (changed && FAILED(volume->SetAllVolumes(channels, levels.data(), &kPanChange))) return false;
-        original = baseline;
-        applied = levels;
-        position = next;
+        originalLevels = baseline;
+        appliedLevels = levels;
+        pan = targetPan;
         return changed;
     }
 };
 
+// The tray thread owns this state. Out-of-context WinEvent hooks run on that same thread.
 HWND g_owner = nullptr;
 MoveNotice g_showMoveNotice = nullptr;
 HWINEVENTHOOK g_moveHook = nullptr;
@@ -86,11 +84,11 @@ struct DisplaySpan {
     double right = 0;
     HMONITOR primary = nullptr;
 
-    int Position(double x) const {
+    int PanAt(double x, int strength) const {
         const double radius = x < center ? center - left : right - center;
         if (radius <= 0) return 0;
         const double fraction = std::clamp((x - center) / radius, -1.0, 1.0);
-        return static_cast<int>(std::lround(g_panStrength * fraction));
+        return static_cast<int>(std::lround(strength * fraction));
     }
 };
 
@@ -124,6 +122,7 @@ DisplaySpan ReadDisplaySpan() {
         const double center = CenterX(bounds);
         span = {center, center, center, primary};
         EnumDisplayMonitors(nullptr, nullptr, CollectDisplays, reinterpret_cast<LPARAM>(&span));
+        // Use other monitor centers as endpoints. On a side with no monitor, use the primary edge.
         if (span.left == center) span.left = bounds.left;
         if (span.right == center) span.right = bounds.right;
     }
@@ -155,17 +154,20 @@ DWORD WindowProcess(HWND window) {
     return process;
 }
 
-using ProcessParents = std::vector<std::pair<DWORD, DWORD>>;
+struct ProcessParent {
+    DWORD process;
+    DWORD parent;
+};
 
-ProcessParents ReadProcessParents() {
+std::vector<ProcessParent> ReadProcessParents() {
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return {};
     const std::unique_ptr<void, decltype(&CloseHandle)> closeSnapshot(snapshot, CloseHandle);
-    ProcessParents parents;
+    std::vector<ProcessParent> parents;
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
     for (BOOL found = Process32FirstW(snapshot, &entry); found; found = Process32NextW(snapshot, &entry))
-        parents.emplace_back(entry.th32ProcessID, entry.th32ParentProcessID);
+        parents.push_back({entry.th32ProcessID, entry.th32ParentProcessID});
     return parents;
 }
 
@@ -182,18 +184,18 @@ std::wstring ProcessImage(DWORD pid, FILETIME& started) {
     return image;
 }
 
-DWORD SameExecutableParent(DWORD process, const ProcessParents& parents) {
-    const auto entry = std::find_if(parents.begin(), parents.end(), [process](const auto& pair) {
-        return pair.first == process;
+DWORD SameExecutableParent(DWORD process, const std::vector<ProcessParent>& parents) {
+    const auto entry = std::find_if(parents.begin(), parents.end(), [process](const ProcessParent& candidate) {
+        return candidate.process == process;
     });
-    if (entry == parents.end() || !entry->second || entry->second == process) return 0;
+    if (entry == parents.end() || !entry->parent || entry->parent == process) return 0;
 
     FILETIME started{}, parentStarted{};
     const auto image = ProcessImage(process, started);
-    const auto parentImage = ProcessImage(entry->second, parentStarted);
+    const auto parentImage = ProcessImage(entry->parent, parentStarted);
     // A reused parent PID could refer to a process that started after its supposed child.
     return !image.empty() && lstrcmpiW(image.c_str(), parentImage.c_str()) == 0
-        && CompareFileTime(&parentStarted, &started) <= 0 ? entry->second : 0;
+        && CompareFileTime(&parentStarted, &started) <= 0 ? entry->parent : 0;
 }
 
 struct WindowSearch {
@@ -206,7 +208,7 @@ BOOL CALLBACK MatchWindow(HWND window, LPARAM data) {
     auto& search = *reinterpret_cast<WindowSearch*>(data);
     if (!process) return TRUE;
     for (auto& session : g_sessions) {
-        if (session.window || process != (search.useParent ? session.parent : session.process)) continue;
+        if (session.window || process != (search.useParent ? session.parentProcess : session.process)) continue;
         if (!CanUseWindow(window)) break;
         session.window = window;
         --search.missing;
@@ -221,20 +223,23 @@ void FindWindows(HWND preferred, WindowSearch& search) {
 }
 
 void TrackWindows(HWND preferred) {
+    // Keep a valid match through focus changes and minimization. One session can serve several windows.
     WindowSearch search{};
     for (auto& session : g_sessions) {
         const DWORD process = WindowProcess(session.window);
-        if (process && (process == session.process || process == session.parent)) continue;
+        if (process && (process == session.process || process == session.parentProcess)) continue;
         session.window = nullptr;
+        session.parentProcess = 0;
         session.moved = false;
         ++search.missing;
     }
     FindWindows(preferred, search);
     if (!search.missing) return;
 
+    // Browser audio helpers can share the window process's executable but have no window of their own.
     const auto parents = ReadProcessParents();
     for (auto& session : g_sessions) {
-        if (!session.window) session.parent = SameExecutableParent(session.process, parents);
+        if (!session.window) session.parentProcess = SameExecutableParent(session.process, parents);
     }
     search.useParent = true;
     FindWindows(preferred, search);
@@ -249,6 +254,16 @@ bool ReadWindowBounds(HWND window, RECT& bounds) {
         if (!found) return false;
     }
     return bounds.right > bounds.left;
+}
+
+int PanForWindow(const Session& session) {
+    if (!session.window) return 0;
+    RECT bounds{};
+    if (!ReadWindowBounds(session.window, bounds)) {
+        // A minimized window still belongs to this session. Keep its last visible pan.
+        return session.pan;
+    }
+    return g_span.PanAt(CenterX(bounds), g_panStrength);
 }
 
 void ClearSessions() {
@@ -268,6 +283,7 @@ void TrackSession(IAudioSessionControl& control) {
     LPWSTR instanceId = nullptr;
     if (FAILED(details->GetSessionInstanceIdentifier(&instanceId))) return;
     ComString id(instanceId, CoTaskMemFree);
+    // Preserve the window and original levels when an existing session pauses.
     for (auto& session : g_sessions) {
         if (lstrcmpW(session.id.get(), id.get()) == 0) {
             session.seen = true;
@@ -300,12 +316,18 @@ void ScanSessions() {
     if (FAILED(result)) return;
 
     for (auto& session : g_sessions) session.seen = false;
+    bool complete = true;
     for (int index = 0; index < count; ++index) {
         IAudioSessionControl* control = nullptr;
-        if (FAILED(sessions->GetSession(index, &control))) continue;
+        if (FAILED(sessions->GetSession(index, &control))) {
+            complete = false;
+            continue;
+        }
         const ComPtr<IAudioSessionControl> session(control);
         TrackSession(*session);
     }
+    // A transient failure to read an entry doesn't mean a session has ended.
+    if (!complete) return;
     const auto ended = std::remove_if(g_sessions.begin(), g_sessions.end(), [](Session& session) {
         if (session.seen) return false;
         session.ApplyPan(0);
@@ -315,7 +337,9 @@ void ScanSessions() {
 }
 
 void QueuePositionUpdate() {
-    if (!g_movePending) g_movePending = SetTimer(g_owner, MoveTimer, 40, nullptr) != 0;
+    // Batch location events and do audio work outside the WinEvent callback.
+    constexpr UINT intervalMs = 40;
+    if (!g_movePending) g_movePending = SetTimer(g_owner, MoveTimer, intervalMs, nullptr) != 0;
 }
 
 void CALLBACK WindowMoved(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD) {
@@ -347,13 +371,12 @@ void UpdatePositions(bool all) {
         if (!all && !session.moved && !(movedWindow && movedWindow == session.window)) continue;
         session.moved = false;
         if (!session.active) continue;
-        RECT bounds{};
-        const bool found = ReadWindowBounds(session.window, bounds);
-        const int pan = found ? g_span.Position(CenterX(bounds)) : session.window ? session.position : 0;
+        const int pan = PanForWindow(session);
         const bool changed = session.ApplyPan(pan);
         if (changed && session.window && session.window == g_drag.window) g_drag.appliedPan = pan;
     }
     if (g_drag.finished) {
+        // A previous update during the drag may have applied the final value already.
         const Drag completed = std::exchange(g_drag, Drag{});
         if (!completed.appliedPan || !g_showMoveNotice) return;
         wchar_t title[256]{};

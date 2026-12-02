@@ -37,12 +37,12 @@ internal sealed class OutsideClickMonitor : IDisposable
     {
         if (code == 0 && message is LeftButtonDown or RightButtonDown or MiddleButtonDown or ExtraButtonDown)
         {
-            // The first field of MSLLHOOKSTRUCT is a screen-coordinate POINT.
-            var point = Marshal.PtrToStructure<ScreenPoint>(data);
-            nint window = GetAncestor(WindowFromPoint(point), RootWindow);
             // An exception must never escape a Win32 hook callback.
             try
             {
+                // The first field of MSLLHOOKSTRUCT is a screen-coordinate POINT.
+                var point = Marshal.PtrToStructure<ScreenPoint>(data);
+                nint window = GetAncestor(WindowFromPoint(point), RootWindow);
                 onClick(window, point.X, point.Y, message == LeftButtonDown);
             }
             catch (Exception error)

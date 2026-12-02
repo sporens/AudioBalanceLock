@@ -2,15 +2,14 @@ using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
-using System.Windows.Threading;
 
 namespace AudioBalanceLock;
 
 public partial class App : Application
 {
     private BalanceWindow? balanceWindow;
-    private RestoreNotice? restoreNotice;
-    private RestoreNotice? moveNotice;
+    private BalanceNotice? restoreNotice;
+    private BalanceNotice? moveNotice;
     private TrayMenuWindow? trayMenu;
 
     [STAThread]
@@ -32,7 +31,7 @@ public partial class App : Application
         // Keep managed exceptions inside the callback boundary.
         try
         {
-            var notice = new RestoreNotice();
+            var notice = new BalanceNotice("Balance restored", "Your saved left/right balance is active.");
             new WindowInteropHelper(notice).Owner = owner;
             notice.Closed += (_, _) => restoreNotice = null;
             restoreNotice = notice;
@@ -67,9 +66,8 @@ public partial class App : Application
                 return;
             }
 
-            var notice = new RestoreNotice();
+            var notice = new BalanceNotice(heading, message);
             new WindowInteropHelper(notice).Owner = owner;
-            notice.UpdateMessage(heading, message);
             notice.Closed += (_, _) => moveNotice = null;
             moveNotice = notice;
             notice.Show();
