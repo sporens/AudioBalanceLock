@@ -42,11 +42,16 @@ internal static class NativeTray
     internal delegate void ShowNoticeCallback(nint owner);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void ShowMoveNoticeCallback(nint owner,
+        [MarshalAs(UnmanagedType.LPWStr)] string title, int pan, [MarshalAs(UnmanagedType.Bool)] bool succeeded);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void AppCallback();
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int RunBalanceTray(bool startup, ShowPopupCallback show,
-        AppCallback run, AppCallback shutdown, ShowNoticeCallback showNotice, ShowPopupCallback showMenu);
+        AppCallback run, AppCallback shutdown, ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
+        ShowMoveNoticeCallback showMoveNotice);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern TrayOptions GetTrayOptions();

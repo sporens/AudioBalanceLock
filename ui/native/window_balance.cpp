@@ -28,18 +28,19 @@ struct Session {
     DWORD process;
     ComPtr<IChannelAudioVolume> volume;
     HWND window = nullptr;
+    RECT bounds{};
     bool seen = true;
     bool moved = false;
     int position = 0;
     Stereo original{};
     Stereo applied{};
 
-    void Pan(int next) {
-        if (next == position) return;
+    bool Pan(int next) {
+        if (next == position) return true;
         UINT32 channels = 0;
         Stereo current{};
         if (FAILED(volume->GetChannelCount(&channels)) || channels != current.size()
-            || FAILED(volume->GetAllVolumes(channels, current.data()))) return;
+            || FAILED(volume->GetAllVolumes(channels, current.data()))) return false;
 
         // Pick up external changes before moving, and avoid reverting them on restore.
         Stereo baseline = current;
@@ -50,14 +51,16 @@ struct Session {
         }
         Stereo levels = baseline;
         if (next != 0) levels[next > 0 ? 0 : 1] *= 1.0f - std::abs(next) / 100.0f;
-        if (levels != current && FAILED(volume->SetAllVolumes(channels, levels.data(), &kPanChange))) return;
+        if (levels != current && FAILED(volume->SetAllVolumes(channels, levels.data(), &kPanChange))) return false;
         original = baseline;
         applied = levels;
         position = next;
+        return true;
     }
 };
 
 HWND g_owner = nullptr;
+MoveNotice g_showMoveNotice = nullptr;
 HWINEVENTHOOK g_moveHook = nullptr;
 bool g_movePending = false;
 ComString g_deviceId(nullptr, CoTaskMemFree);
@@ -144,23 +147,23 @@ void TrackWindows() {
         if (session.window) GetWindowThreadProcessId(session.window, &process);
         if (process == session.process && CanUseWindow(session.window)) continue;
         session.window = nullptr;
+        session.bounds = {};
+        session.moved = false;
         ++missing;
     }
     if (missing && MatchWindow(GetForegroundWindow(), reinterpret_cast<LPARAM>(&missing)))
         EnumWindows(MatchWindow, reinterpret_cast<LPARAM>(&missing));
 }
 
-int WindowPosition(HWND window) {
-    if (!window || !IsWindowVisible(window) || IsIconic(window)) return 0;
-    RECT bounds{};
+bool ReadWindowBounds(HWND window, RECT& bounds) {
+    if (!window || !IsWindowVisible(window) || IsIconic(window)) return false;
     if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) {
         const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         const bool found = GetWindowRect(window, &bounds);
         if (previous) SetThreadDpiAwarenessContext(previous);
-        if (!found) return 0;
+        if (!found) return false;
     }
-    if (bounds.right <= bounds.left) return 0;
-    return g_span.Position(CenterX(bounds));
+    return bounds.right > bounds.left;
 }
 
 void ClearSessions() {
@@ -213,21 +216,41 @@ void UpdatePositions(bool all) {
         KillTimer(g_owner, MoveTimer);
         g_movePending = false;
     }
+    HWND movedWindow = nullptr;
+    int movedPan = 0;
+    bool panSucceeded = true;
     for (auto& session : g_sessions) {
         if (!all && !session.moved) continue;
+        RECT bounds{};
+        const bool found = ReadWindowBounds(session.window, bounds);
+        const int pan = found ? g_span.Position(CenterX(bounds)) : 0;
+        const bool moved = session.moved && found && session.bounds.right > session.bounds.left
+            && (bounds.left != session.bounds.left || bounds.top != session.bounds.top);
+        session.bounds = found ? bounds : RECT{};
         session.moved = false;
-        session.Pan(WindowPosition(session.window));
+        const bool succeeded = session.Pan(pan);
+        if (moved && (!movedWindow || (movedWindow == session.window && !succeeded))) {
+            movedWindow = session.window;
+            movedPan = pan;
+            panSucceeded = succeeded;
+        }
+    }
+    if (movedWindow && g_showMoveNotice) {
+        wchar_t title[256]{};
+        GetWindowTextW(movedWindow, title, ARRAYSIZE(title));
+        g_showMoveNotice(g_owner, title, movedPan, panSucceeded);
     }
 }
 
 }
 
-bool Start(HWND owner) {
+bool Start(HWND owner, MoveNotice showMoveNotice) {
     if (g_owner) return true;
     g_moveHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
                                 WindowMoved, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     if (!g_moveHook) return false;
     g_owner = owner;
+    g_showMoveNotice = showMoveNotice;
     g_span = ReadDisplaySpan();
     return true;
 }
@@ -237,6 +260,7 @@ void Stop() {
     UnhookWinEvent(g_moveHook);
     KillTimer(g_owner, MoveTimer);
     g_owner = nullptr;
+    g_showMoveNotice = nullptr;
     g_movePending = false;
     ClearSessions();
     std::vector<Session>().swap(g_sessions);

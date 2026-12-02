@@ -10,6 +10,7 @@ public partial class App : Application
 {
     private BalanceWindow? balanceWindow;
     private RestoreNotice? restoreNotice;
+    private RestoreNotice? moveNotice;
     private TrayMenuWindow? trayMenu;
 
     [STAThread]
@@ -19,7 +20,7 @@ public partial class App : Application
         app.InitializeComponent();
         bool startup = args.Length == 1 && args[0].Equals("--startup", StringComparison.OrdinalIgnoreCase);
         return NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
-            app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu);
+            app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice);
     }
 
     private void RequestShutdown() => Dispatcher.BeginInvoke(new Action(() => Shutdown()));
@@ -41,6 +42,42 @@ public partial class App : Application
         {
             restoreNotice = null;
             Trace.TraceError("Could not show the balance notification: {0}", error);
+        }
+    }
+
+    private void ShowMoveNotice(nint owner, string title, int pan, bool succeeded)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+
+        try
+        {
+            string window = string.IsNullOrWhiteSpace(title) ? "Untitled window" : title;
+            string target = pan switch
+            {
+                < 0 => $"{-pan}% left",
+                > 0 => $"{pan}% right",
+                _ => "centered"
+            };
+            string status = succeeded ? $"Target pan is {target}." : $"Could not set target pan to {target}.";
+            string message = $"{window}\n{status}";
+
+            if (moveNotice != null)
+            {
+                moveNotice.UpdateMessage("Audio window moved", message);
+                return;
+            }
+
+            var notice = new RestoreNotice();
+            new WindowInteropHelper(notice).Owner = owner;
+            notice.UpdateMessage("Audio window moved", message);
+            notice.Closed += (_, _) => moveNotice = null;
+            moveNotice = notice;
+            notice.Show();
+        }
+        catch (Exception error)
+        {
+            moveNotice = null;
+            Trace.TraceError("Could not show the window movement notification: {0}", error);
         }
     }
 

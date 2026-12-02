@@ -15,6 +15,18 @@ public partial class RestoreNotice : Window
         InitializeComponent();
     }
 
+    internal void UpdateMessage(string title, string message)
+    {
+        Title = title;
+        NoticeHeading.Text = title;
+        NoticeMessage.Text = message;
+        if (IsLoaded)
+        {
+            dismissTimer.Stop();
+            dismissTimer.Start();
+        }
+    }
+
     private void PositionNotice(object sender, RoutedEventArgs e)
     {
         const double margin = 16;

@@ -53,6 +53,7 @@ using AppCallback = void (*)();
 ShowPopupCallback g_showBalancePopup = nullptr;
 ShowPopupCallback g_showTrayPopup = nullptr;
 ShowNoticeCallback g_showRestoreNotice = nullptr;
+WindowBalance::MoveNotice g_showMoveNotice = nullptr;
 AppCallback g_shutdownApp = nullptr;
 HINSTANCE g_nativeModule = nullptr;
 
@@ -715,7 +716,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         break;
     case 8: {
         const bool enable = !g_panWindows;
-        if (enable && !WindowBalance::Start(hwnd)) {
+        if (enable && !WindowBalance::Start(hwnd, g_showMoveNotice)) {
             MessageBoxW(hwnd, L"Windows could not start tracking window positions.",
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
             break;
@@ -780,12 +781,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback showBalance,
                                  AppCallback runApp, AppCallback shutdownApp,
-                                 ShowNoticeCallback showNotice, ShowPopupCallback showMenu) {
+                                 ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
+                                 WindowBalance::MoveNotice showMoveNotice) {
     const HINSTANCE hInstance = g_nativeModule;
     g_showBalancePopup = showBalance;
     g_showTrayPopup = showMenu;
     g_shutdownApp = shutdownApp;
     g_showRestoreNotice = showNotice;
+    g_showMoveNotice = showMoveNotice;
     const HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\AudioBalanceLock.Tray");
     const DWORD lockError = GetLastError();
     const std::unique_ptr<void, decltype(&CloseHandle)> instanceLock(mutex, CloseHandle);
@@ -845,7 +848,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         CoUninitialize();
         return 1;
     }
-    if (g_panWindows) WindowBalance::Start(hwnd);
+    if (g_panWindows) WindowBalance::Start(hwnd, g_showMoveNotice);
     RefreshAudioEndpoint(hwnd);
     SetTimer(hwnd, kAudioTimer, 3000, nullptr);
 
