@@ -45,6 +45,8 @@ Audio Balance Lock reads the display layout from Windows and uses the center of 
 
 Window panning layers on top of your saved output balance by reducing the app's opposite channel. At the neutral point, you hear the saved output balance with the app's original channel levels. Turning the feature off or exiting normally restores those levels.
 
+To adjust the effect, exit the tray app and edit `windowPanStrength=75` in `bal.txt` next to the executable, then relaunch. The number is the maximum percentage reduction of the opposite channel. Use a whole number from `0` for no change to `100` to mute the opposite channel at the far edge. The default is `75`.
+
 The feature follows one visible window owned by the audio session's process. Windows that share a session also share its balance. A newly playing app can take up to three seconds to pick up.
 
 ### Popup controls

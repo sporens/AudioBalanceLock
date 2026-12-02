@@ -3,10 +3,12 @@
 #include <endpointvolume.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <cerrno>
 #include <ksmedia.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
 #include <filesystem>
 #include <io.h>
 #include <new>
@@ -46,6 +48,8 @@ bool g_iconAdded = false;
 bool g_showTrayIcon = true;
 bool g_notifyOnRestore = true;
 bool g_panWindows = false;
+constexpr int kDefaultWindowPanStrength = 75;
+int g_windowPanStrength = kDefaultWindowPanStrength;
 
 using ShowPopupCallback = void (*)(HWND, LONG, LONG);
 using ShowNoticeCallback = void (*)(HWND);
@@ -336,8 +340,9 @@ bool SaveConfig(const std::wstring& deviceId, float left, float right,
     FILE* file = _wfopen(temporary, L"w");
     bool saved = false;
     if (file) {
-        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d\n", deviceId.c_str(), left, right,
-                         showTrayIcon ? 1 : 0, notifyOnRestore ? 1 : 0, rearBalance, fade, panWindows ? 1 : 0) >= 0
+        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d\nwindowPanStrength=%d\n", deviceId.c_str(), left, right,
+                         showTrayIcon ? 1 : 0, notifyOnRestore ? 1 : 0, rearBalance, fade, panWindows ? 1 : 0,
+                         g_windowPanStrength) >= 0
              && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }
@@ -716,7 +721,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         break;
     case 8: {
         const bool enable = !g_panWindows;
-        if (enable && !WindowBalance::Start(hwnd, g_showMoveNotice)) {
+        if (enable && !WindowBalance::Start(hwnd, g_windowPanStrength, g_showMoveNotice)) {
             MessageBoxW(hwnd, L"Windows could not start tracking window positions.",
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
             break;
@@ -809,6 +814,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     FILE* f = _wfopen(ConfigPath().c_str(), L"r");
+    bool saveDefaultPanStrength = !f && errno == ENOENT;
     if (f) {
         wchar_t devBuf[256]{};
         float left = 0.0f;
@@ -820,8 +826,9 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         int panWindows = 0;
         const int fields = fwscanf(f, L"%255ls %f %f %d %d %d %d %d", devBuf, &left, &right,
                                    &showTrayIcon, &notifyOnRestore, &rearBalance, &fade, &panWindows);
-        if (fields >= 3
-            && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f) {
+        const bool validBalance = fields >= 3
+            && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f;
+        if (validBalance) {
             g_savedDeviceId = devBuf;
             g_savedLeft = left;
             g_savedRight = right;
@@ -831,8 +838,19 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         if (fields >= 4) g_showTrayIcon = showTrayIcon != 0;
         if (fields >= 5) g_notifyOnRestore = notifyOnRestore != 0;
         if (fields >= 8) g_panWindows = panWindows == 1;
+        saveDefaultPanStrength = validBalance;
+        wchar_t strength[64]{};
+        if (fwscanf(f, L" windowPanStrength=%63ls", strength) == 1) {
+            wchar_t* end = nullptr;
+            const long value = std::wcstol(strength, &end, 10);
+            if (end != strength && *end == L'\0' && value >= 0 && value <= 100) {
+                g_windowPanStrength = static_cast<int>(value);
+                saveDefaultPanStrength = false;
+            }
+        }
         fclose(f);
     }
+    if (saveDefaultPanStrength) SaveTrayPreferences(g_showTrayIcon, g_notifyOnRestore, g_panWindows);
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
@@ -848,7 +866,11 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         CoUninitialize();
         return 1;
     }
-    if (g_panWindows) WindowBalance::Start(hwnd, g_showMoveNotice);
+    if (g_panWindows && !WindowBalance::Start(hwnd, g_windowPanStrength, g_showMoveNotice)) {
+        g_panWindows = false;
+        MessageBoxW(hwnd, L"Windows could not start tracking window positions.",
+                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+    }
     RefreshAudioEndpoint(hwnd);
     SetTimer(hwnd, kAudioTimer, 3000, nullptr);
 

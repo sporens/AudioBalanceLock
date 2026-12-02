@@ -45,31 +45,31 @@ public partial class App : Application
         }
     }
 
-    private void ShowMoveNotice(nint owner, string title, int pan, bool succeeded)
+    private void ShowMoveNotice(nint owner, string title, int pan)
     {
         if (Dispatcher.HasShutdownStarted) return;
 
         try
         {
             string window = string.IsNullOrWhiteSpace(title) ? "Untitled window" : title;
-            string target = pan switch
+            string position = pan switch
             {
                 < 0 => $"{-pan}% left",
                 > 0 => $"{pan}% right",
                 _ => "centered"
             };
-            string status = succeeded ? $"Target pan is {target}." : $"Could not set target pan to {target}.";
-            string message = $"{window}\n{status}";
+            const string heading = "Window balance adjusted";
+            string message = $"{window}\nApplied pan is {position}.";
 
             if (moveNotice != null)
             {
-                moveNotice.UpdateMessage("Audio window moved", message);
+                moveNotice.UpdateMessage(heading, message);
                 return;
             }
 
             var notice = new RestoreNotice();
             new WindowInteropHelper(notice).Owner = owner;
-            notice.UpdateMessage("Audio window moved", message);
+            notice.UpdateMessage(heading, message);
             notice.Closed += (_, _) => moveNotice = null;
             moveNotice = notice;
             notice.Show();

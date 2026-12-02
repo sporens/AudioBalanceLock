@@ -3,10 +3,13 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <dwmapi.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -28,15 +31,16 @@ struct Session {
     DWORD process;
     ComPtr<IChannelAudioVolume> volume;
     HWND window = nullptr;
-    RECT bounds{};
+    DWORD parent = 0;
     bool seen = true;
+    bool active = true;
     bool moved = false;
     int position = 0;
     Stereo original{};
     Stereo applied{};
 
-    bool Pan(int next) {
-        if (next == position) return true;
+    bool ApplyPan(int next) {
+        if (next == position) return false;
         UINT32 channels = 0;
         Stereo current{};
         if (FAILED(volume->GetChannelCount(&channels)) || channels != current.size()
@@ -51,18 +55,27 @@ struct Session {
         }
         Stereo levels = baseline;
         if (next != 0) levels[next > 0 ? 0 : 1] *= 1.0f - std::abs(next) / 100.0f;
-        if (levels != current && FAILED(volume->SetAllVolumes(channels, levels.data(), &kPanChange))) return false;
+        const bool changed = levels != current;
+        if (changed && FAILED(volume->SetAllVolumes(channels, levels.data(), &kPanChange))) return false;
         original = baseline;
         applied = levels;
         position = next;
-        return true;
+        return changed;
     }
 };
 
 HWND g_owner = nullptr;
 MoveNotice g_showMoveNotice = nullptr;
 HWINEVENTHOOK g_moveHook = nullptr;
+HWINEVENTHOOK g_dragHook = nullptr;
 bool g_movePending = false;
+int g_panStrength = 0;
+struct Drag {
+    HWND window = nullptr;
+    bool finished = false;
+    std::optional<int> appliedPan{};
+};
+Drag g_drag;
 ComString g_deviceId(nullptr, CoTaskMemFree);
 ComPtr<IAudioSessionManager2> g_manager;
 std::vector<Session> g_sessions;
@@ -77,8 +90,7 @@ struct DisplaySpan {
         const double radius = x < center ? center - left : right - center;
         if (radius <= 0) return 0;
         const double fraction = std::clamp((x - center) / radius, -1.0, 1.0);
-        // Keep the far speaker audible when a window is all the way to one side.
-        return static_cast<int>(std::lround(75.0 * fraction));
+        return static_cast<int>(std::lround(g_panStrength * fraction));
     }
 };
 
@@ -127,32 +139,105 @@ bool CanUseWindow(HWND window) {
     return FAILED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || !cloaked;
 }
 
-BOOL CALLBACK MatchWindow(HWND window, LPARAM data) {
+DWORD WindowProcess(HWND window) {
+    if (!window) return 0;
     DWORD process = 0;
     GetWindowThreadProcessId(window, &process);
-    auto& missing = *reinterpret_cast<size_t*>(data);
-    for (auto& session : g_sessions) {
-        if (session.window || session.process != process) continue;
-        if (!CanUseWindow(window)) break;
-        session.window = window;
-        --missing;
+    wchar_t windowClass[32]{};
+    if (GetClassNameW(window, windowClass, ARRAYSIZE(windowClass))
+        && lstrcmpW(windowClass, L"ApplicationFrameWindow") == 0) {
+        // The shell owns the visible frame, but the app owns the CoreWindow inside it.
+        HWND content = FindWindowExW(window, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+        DWORD contentProcess = 0;
+        if (content && GetWindowThreadProcessId(content, &contentProcess) && contentProcess)
+            return contentProcess;
     }
-    return missing != 0;
+    return process;
 }
 
-void TrackWindows() {
-    size_t missing = 0;
+using ProcessParents = std::vector<std::pair<DWORD, DWORD>>;
+
+ProcessParents ReadProcessParents() {
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return {};
+    const std::unique_ptr<void, decltype(&CloseHandle)> closeSnapshot(snapshot, CloseHandle);
+    ProcessParents parents;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL found = Process32FirstW(snapshot, &entry); found; found = Process32NextW(snapshot, &entry))
+        parents.emplace_back(entry.th32ProcessID, entry.th32ParentProcessID);
+    return parents;
+}
+
+std::wstring ProcessImage(DWORD pid, FILETIME& started) {
+    const std::unique_ptr<void, decltype(&CloseHandle)> process(
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
+    if (!process) return {};
+    FILETIME exit{}, kernel{}, user{};
+    if (!GetProcessTimes(process.get(), &started, &exit, &kernel, &user)) return {};
+    std::wstring image(32768, L'\0');
+    DWORD length = static_cast<DWORD>(image.size());
+    if (!QueryFullProcessImageNameW(process.get(), 0, image.data(), &length)) return {};
+    image.resize(length);
+    return image;
+}
+
+DWORD SameExecutableParent(DWORD process, const ProcessParents& parents) {
+    const auto entry = std::find_if(parents.begin(), parents.end(), [process](const auto& pair) {
+        return pair.first == process;
+    });
+    if (entry == parents.end() || !entry->second || entry->second == process) return 0;
+
+    FILETIME started{}, parentStarted{};
+    const auto image = ProcessImage(process, started);
+    const auto parentImage = ProcessImage(entry->second, parentStarted);
+    // A reused parent PID could refer to a process that started after its supposed child.
+    return !image.empty() && lstrcmpiW(image.c_str(), parentImage.c_str()) == 0
+        && CompareFileTime(&parentStarted, &started) <= 0 ? entry->second : 0;
+}
+
+struct WindowSearch {
+    size_t missing;
+    bool useParent = false;
+};
+
+BOOL CALLBACK MatchWindow(HWND window, LPARAM data) {
+    const DWORD process = WindowProcess(window);
+    auto& search = *reinterpret_cast<WindowSearch*>(data);
+    if (!process) return TRUE;
     for (auto& session : g_sessions) {
-        DWORD process = 0;
-        if (session.window) GetWindowThreadProcessId(session.window, &process);
-        if (process == session.process && CanUseWindow(session.window)) continue;
-        session.window = nullptr;
-        session.bounds = {};
-        session.moved = false;
-        ++missing;
+        if (session.window || process != (search.useParent ? session.parent : session.process)) continue;
+        if (!CanUseWindow(window)) break;
+        session.window = window;
+        --search.missing;
     }
-    if (missing && MatchWindow(GetForegroundWindow(), reinterpret_cast<LPARAM>(&missing)))
-        EnumWindows(MatchWindow, reinterpret_cast<LPARAM>(&missing));
+    return search.missing != 0;
+}
+
+void FindWindows(HWND preferred, WindowSearch& search) {
+    const LPARAM data = reinterpret_cast<LPARAM>(&search);
+    if (search.missing && MatchWindow(preferred, data) && MatchWindow(GetForegroundWindow(), data))
+        EnumWindows(MatchWindow, data);
+}
+
+void TrackWindows(HWND preferred) {
+    WindowSearch search{};
+    for (auto& session : g_sessions) {
+        const DWORD process = WindowProcess(session.window);
+        if (process && (process == session.process || process == session.parent)) continue;
+        session.window = nullptr;
+        session.moved = false;
+        ++search.missing;
+    }
+    FindWindows(preferred, search);
+    if (!search.missing) return;
+
+    const auto parents = ReadProcessParents();
+    for (auto& session : g_sessions) {
+        if (!session.window) session.parent = SameExecutableParent(session.process, parents);
+    }
+    search.useParent = true;
+    FindWindows(preferred, search);
 }
 
 bool ReadWindowBounds(HWND window, RECT& bounds) {
@@ -167,31 +252,35 @@ bool ReadWindowBounds(HWND window, RECT& bounds) {
 }
 
 void ClearSessions() {
-    for (auto& session : g_sessions) session.Pan(0);
+    for (auto& session : g_sessions) session.ApplyPan(0);
     g_sessions.clear();
+    g_drag.appliedPan.reset();
     g_manager.reset();
     g_deviceId.reset();
 }
 
 void TrackSession(IAudioSessionControl& control) {
     AudioSessionState state;
-    if (FAILED(control.GetState(&state)) || state != AudioSessionStateActive) return;
+    if (FAILED(control.GetState(&state)) || state == AudioSessionStateExpired) return;
     IAudioSessionControl2* details = nullptr;
     if (FAILED(control.QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&details)))) return;
     const ComPtr<IAudioSessionControl2> sessionControl(details);
-    DWORD process = 0;
-    if (details->IsSystemSoundsSession() != S_FALSE || details->GetProcessId(&process) != S_OK
-        || !process || process == GetCurrentProcessId()) return;
-
     LPWSTR instanceId = nullptr;
     if (FAILED(details->GetSessionInstanceIdentifier(&instanceId))) return;
     ComString id(instanceId, CoTaskMemFree);
     for (auto& session : g_sessions) {
         if (lstrcmpW(session.id.get(), id.get()) == 0) {
             session.seen = true;
+            session.active = state == AudioSessionStateActive;
             return;
         }
     }
+    if (state != AudioSessionStateActive) return;
+
+    DWORD process = 0;
+    // A shared session still supplies the PID of its creator.
+    if (details->IsSystemSoundsSession() != S_FALSE || FAILED(details->GetProcessId(&process))
+        || !process || process == GetCurrentProcessId()) return;
 
     IChannelAudioVolume* volume = nullptr;
     if (FAILED(control.QueryInterface(__uuidof(IChannelAudioVolume), reinterpret_cast<void**>(&volume)))) return;
@@ -201,12 +290,49 @@ void TrackSession(IAudioSessionControl& control) {
         g_sessions.push_back({std::move(id), process, std::move(channels)});
 }
 
+void ScanSessions() {
+    IAudioSessionEnumerator* enumerator = nullptr;
+    HRESULT result = g_manager->GetSessionEnumerator(&enumerator);
+    const ComPtr<IAudioSessionEnumerator> sessions(enumerator);
+    int count = 0;
+    if (SUCCEEDED(result)) result = sessions->GetCount(&count);
+    if (result == AUDCLNT_E_DEVICE_INVALIDATED) ClearSessions();
+    if (FAILED(result)) return;
+
+    for (auto& session : g_sessions) session.seen = false;
+    for (int index = 0; index < count; ++index) {
+        IAudioSessionControl* control = nullptr;
+        if (FAILED(sessions->GetSession(index, &control))) continue;
+        const ComPtr<IAudioSessionControl> session(control);
+        TrackSession(*session);
+    }
+    const auto ended = std::remove_if(g_sessions.begin(), g_sessions.end(), [](Session& session) {
+        if (session.seen) return false;
+        session.ApplyPan(0);
+        return true;
+    });
+    g_sessions.erase(ended, g_sessions.end());
+}
+
+void QueuePositionUpdate() {
+    if (!g_movePending) g_movePending = SetTimer(g_owner, MoveTimer, 40, nullptr) != 0;
+}
+
 void CALLBACK WindowMoved(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD) {
     if (!g_owner || !window || object != OBJID_WINDOW || child != CHILDID_SELF) return;
     for (auto& session : g_sessions) {
         if (session.window != window) continue;
         session.moved = true;
-        if (!g_movePending) g_movePending = SetTimer(g_owner, MoveTimer, 40, nullptr) != 0;
+        QueuePositionUpdate();
+    }
+}
+
+void CALLBACK DragChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG, LONG, DWORD, DWORD) {
+    if (!g_owner || !window) return;
+    if (event == EVENT_SYSTEM_MOVESIZESTART || g_drag.window != window) g_drag = {window};
+    if (event == EVENT_SYSTEM_MOVESIZEEND) {
+        g_drag.finished = true;
+        QueuePositionUpdate();
     }
 }
 
@@ -216,40 +342,41 @@ void UpdatePositions(bool all) {
         KillTimer(g_owner, MoveTimer);
         g_movePending = false;
     }
-    HWND movedWindow = nullptr;
-    int movedPan = 0;
-    bool panSucceeded = true;
+    const HWND movedWindow = g_drag.finished ? g_drag.window : nullptr;
     for (auto& session : g_sessions) {
-        if (!all && !session.moved) continue;
+        if (!all && !session.moved && !(movedWindow && movedWindow == session.window)) continue;
+        session.moved = false;
+        if (!session.active) continue;
         RECT bounds{};
         const bool found = ReadWindowBounds(session.window, bounds);
-        const int pan = found ? g_span.Position(CenterX(bounds)) : 0;
-        const bool moved = session.moved && found && session.bounds.right > session.bounds.left
-            && (bounds.left != session.bounds.left || bounds.top != session.bounds.top);
-        session.bounds = found ? bounds : RECT{};
-        session.moved = false;
-        const bool succeeded = session.Pan(pan);
-        if (moved && (!movedWindow || (movedWindow == session.window && !succeeded))) {
-            movedWindow = session.window;
-            movedPan = pan;
-            panSucceeded = succeeded;
-        }
+        const int pan = found ? g_span.Position(CenterX(bounds)) : session.window ? session.position : 0;
+        const bool changed = session.ApplyPan(pan);
+        if (changed && session.window && session.window == g_drag.window) g_drag.appliedPan = pan;
     }
-    if (movedWindow && g_showMoveNotice) {
+    if (g_drag.finished) {
+        const Drag completed = std::exchange(g_drag, Drag{});
+        if (!completed.appliedPan || !g_showMoveNotice) return;
         wchar_t title[256]{};
-        GetWindowTextW(movedWindow, title, ARRAYSIZE(title));
-        g_showMoveNotice(g_owner, title, movedPan, panSucceeded);
+        GetWindowTextW(completed.window, title, ARRAYSIZE(title));
+        g_showMoveNotice(g_owner, title, *completed.appliedPan);
     }
 }
 
 }
 
-bool Start(HWND owner, MoveNotice showMoveNotice) {
+bool Start(HWND owner, int panStrength, MoveNotice showMoveNotice) {
     if (g_owner) return true;
     g_moveHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
                                 WindowMoved, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     if (!g_moveHook) return false;
+    g_dragHook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, nullptr,
+                                DragChanged, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (!g_dragHook) {
+        UnhookWinEvent(g_moveHook);
+        return false;
+    }
     g_owner = owner;
+    g_panStrength = panStrength;
     g_showMoveNotice = showMoveNotice;
     g_span = ReadDisplaySpan();
     return true;
@@ -258,10 +385,12 @@ bool Start(HWND owner, MoveNotice showMoveNotice) {
 void Stop() {
     if (!g_owner) return;
     UnhookWinEvent(g_moveHook);
+    UnhookWinEvent(g_dragHook);
     KillTimer(g_owner, MoveTimer);
     g_owner = nullptr;
     g_showMoveNotice = nullptr;
     g_movePending = false;
+    g_drag = {};
     ClearSessions();
     std::vector<Session>().swap(g_sessions);
 }
@@ -284,37 +413,18 @@ void Refresh(IMMDevice* device) {
         g_deviceId = std::move(id);
     }
 
-    IAudioSessionEnumerator* enumerator = nullptr;
-    if (FAILED(g_manager->GetSessionEnumerator(&enumerator))) {
-        ClearSessions();
-        return;
-    }
-    const ComPtr<IAudioSessionEnumerator> sessions(enumerator);
-    int count = 0;
-    if (FAILED(sessions->GetCount(&count))) {
-        ClearSessions();
-        return;
-    }
-
-    for (auto& session : g_sessions) session.seen = false;
-    for (int index = 0; index < count; ++index) {
-        IAudioSessionControl* control = nullptr;
-        if (FAILED(sessions->GetSession(index, &control))) continue;
-        const ComPtr<IAudioSessionControl> session(control);
-        TrackSession(*session);
-    }
-    const auto ended = std::remove_if(g_sessions.begin(), g_sessions.end(), [](Session& session) {
-        if (session.seen) return false;
-        session.Pan(0);
-        return true;
-    });
-    g_sessions.erase(ended, g_sessions.end());
-    TrackWindows();
+    ScanSessions();
+    TrackWindows(g_drag.finished ? g_drag.window : nullptr);
     UpdatePositions(true);
 }
 
 void UpdatePositions() {
-    UpdatePositions(false);
+    const bool dragFinished = g_drag.finished && g_manager;
+    if (dragFinished) {
+        ScanSessions();
+        TrackWindows(g_drag.window);
+    }
+    UpdatePositions(dragFinished);
 }
 
 void DisplayChanged() {

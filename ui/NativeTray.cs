@@ -43,7 +43,7 @@ internal static class NativeTray
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void ShowMoveNoticeCallback(nint owner,
-        [MarshalAs(UnmanagedType.LPWStr)] string title, int pan, [MarshalAs(UnmanagedType.Bool)] bool succeeded);
+        [MarshalAs(UnmanagedType.LPWStr)] string title, int pan);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void AppCallback();
