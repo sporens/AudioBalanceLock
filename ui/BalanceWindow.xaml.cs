@@ -41,7 +41,10 @@ public partial class BalanceWindow : Window
         if (FrontBalance.IsEnabled)
             FrontBalance.FocusTrack();
         else
+        {
             OutputPicker.Focus();
+            LiveRegion.Announce(DeviceMessage);
+        }
     }
 
     private void DragFromHeading(object sender, MouseButtonEventArgs e)
@@ -106,8 +109,7 @@ public partial class BalanceWindow : Window
         Fade.SetPosition(supportsRear ? fade : 0, supportsRear);
         RearControls.Visibility = supportsRear ? Visibility.Visible : Visibility.Collapsed;
         ApplyButton.IsEnabled = available;
-        DeviceMessage.Text = "Choose an available output device with at least two channels.";
-        DeviceMessage.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+        ShowDeviceMessage(available ? null : "Choose an available output device with at least two channels.");
         loadingControls = false;
     }
 
@@ -124,17 +126,29 @@ public partial class BalanceWindow : Window
             FrontBalance.Position, RearPosition, Fade.Position);
         if (result == ApplyBalanceResult.Success)
         {
-            Close();
+            CloseAndFocusTray();
             return;
         }
 
-        DeviceMessage.Text = result == ApplyBalanceResult.SaveFailed
+        ShowDeviceMessage(result == ApplyBalanceResult.SaveFailed
             ? "Could not save the balance settings. Check write access to the app folder."
-            : "The output device could not be updated. Check that it is still connected.";
-        DeviceMessage.Visibility = Visibility.Visible;
+            : "The output device could not be updated. Check that it is still connected.");
     }
 
-    private void Cancel(object sender, RoutedEventArgs e) => Close();
+    private void ShowDeviceMessage(string? message)
+    {
+        DeviceMessage.Text = message ?? "";
+        DeviceMessage.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
+        if (message != null) LiveRegion.Announce(DeviceMessage);
+    }
+
+    private void Cancel(object sender, RoutedEventArgs e) => CloseAndFocusTray();
+
+    private void CloseAndFocusTray()
+    {
+        Close();
+        NativeTray.FocusTrayIcon();
+    }
 
     protected override void OnClosed(EventArgs e)
     {

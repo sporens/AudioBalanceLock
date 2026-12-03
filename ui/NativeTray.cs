@@ -87,5 +87,8 @@ internal static class NativeTray
     internal static extern bool IsBalanceTrayIconPoint(int x, int y);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void FocusTrayIcon();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void PositionBalancePopup(nint window, int x, int y);
 }

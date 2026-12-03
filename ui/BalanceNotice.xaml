@@ -7,9 +7,7 @@
         UseLayoutRounding="True" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
         Loaded="PositionNotice">
-    <Border CornerRadius="12" Padding="16"
-            Background="{DynamicResource ApplicationBackgroundBrush}"
-            AutomationProperties.LiveSetting="Polite">
+    <Border CornerRadius="12" Padding="16" Background="{DynamicResource ApplicationBackgroundBrush}">
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
@@ -22,6 +20,7 @@
                 <TextBlock x:Name="NoticeHeading" FontWeight="SemiBold" FontSize="14" />
                 <TextBlock x:Name="NoticeMessage" Margin="0,4,0,0"
                            TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
             </StackPanel>
         </Grid>

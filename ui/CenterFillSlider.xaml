@@ -17,7 +17,7 @@
                             <Border Width="2" Height="12" CornerRadius="1"
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
                                     Background="{DynamicResource ControlStrongFillColorDefaultBrush}" />
-                            <Path x:Name="CenterFill" Height="4" Stretch="None" VerticalAlignment="Center"
+                            <Path Height="4" Stretch="None" VerticalAlignment="Center"
                                   Fill="{DynamicResource AccentFillColorDefaultBrush}">
                                 <Path.Data>
                                     <MultiBinding Converter="{StaticResource CenterFillGeometry}">
@@ -54,8 +54,14 @@
                                 </Thumb>
                             </Track.Thumb>
                         </Track>
+                        <Border x:Name="FocusRing" BorderThickness="2" CornerRadius="4"
+                                BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"
+                                Visibility="Collapsed" IsHitTestVisible="False" />
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Root" Property="Opacity" Value="0.45" />
                         </Trigger>

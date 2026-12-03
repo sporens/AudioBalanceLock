@@ -7,18 +7,17 @@
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" UseLayoutRounding="True"
         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14">
-    <Border x:Name="PopupSurface" CornerRadius="12" Padding="1">
-        <Border.Background>
-            <SolidColorBrush Color="{DynamicResource ApplicationBackgroundColor}" Opacity="0.94" />
-        </Border.Background>
+    <Border CornerRadius="12" Padding="1"
+            Background="{DynamicResource ApplicationBackgroundBrush}">
         <StackPanel Margin="24,18,24,24">
             <TextBlock Text="Set balance" FontSize="28" FontWeight="SemiBold" Background="Transparent"
                        MouseLeftButtonDown="DragFromHeading"
                        AutomationProperties.HeadingLevel="Level1" />
 
-            <Label Content="_Output device" Target="{Binding ElementName=OutputPicker}"
+            <Label x:Name="OutputLabel" Content="_Output device" Target="{Binding ElementName=OutputPicker}"
                    Padding="0" Margin="0,22,0,6" />
             <ComboBox x:Name="OutputPicker" MinHeight="34" HorizontalContentAlignment="Stretch"
+                      AutomationProperties.LabeledBy="{Binding ElementName=OutputLabel}"
                       SelectionChanged="OutputChanged" />
 
             <Border Margin="0,16,0,0" Padding="17,15">

@@ -51,6 +51,8 @@ The feature follows one window per audio session. It can match hosted windows an
 
 ### Popup controls
 
+- Use `Win+B` and the arrow keys to reach the tray icon. Press `Enter` or `Space` to open the balance controls, or `Shift+F10` to open the commands menu.
+- Use `Tab` and `Shift+Tab` to move between controls and `Esc` to dismiss the popup. In the commands menu, you can also use the arrow keys. Sliders accept arrow keys for fine adjustments and `Home` or `End` for either limit.
 - Drag a slider or scroll while hovering over it. Each wheel notch moves the slider by five points. The fill extends from center toward the selected side.
 - Rear left/right balance and front/rear fade appear when the selected output reports a supported rear speaker pair. Stereo outputs show only channel balance.
 - The popup stays on top. Clicking outside dismisses it and rolls back unapplied changes, just like **Cancel**.

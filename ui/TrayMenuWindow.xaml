@@ -8,19 +8,19 @@
         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
         PreviewKeyDown="HandleMenuKey">
     <Border Background="{DynamicResource ApplicationBackgroundBrush}" CornerRadius="10" Padding="5">
-        <ListBox x:Name="Commands" Padding="0" BorderThickness="0" Background="Transparent"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                 AutomationProperties.Name="Audio Balance Lock commands">
-            <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem">
+        <ItemsControl x:Name="Commands" KeyboardNavigation.TabNavigation="Cycle"
+                      KeyboardNavigation.DirectionalNavigation="Cycle"
+                      AutomationProperties.Name="Audio Balance Lock commands">
+            <ItemsControl.Resources>
+                <Style TargetType="Button">
                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-                    <EventSetter Event="PreviewMouseLeftButtonUp" Handler="ChooseWithMouse" />
                     <Setter Property="Template">
                         <Setter.Value>
-                            <ControlTemplate TargetType="ListBoxItem">
-                                <Border x:Name="Row" Background="Transparent" CornerRadius="5">
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Row" Background="Transparent" CornerRadius="5"
+                                        BorderBrush="Transparent" BorderThickness="2">
                                     <ContentPresenter HorizontalAlignment="Stretch" />
                                 </Border>
                                 <ControlTemplate.Triggers>
@@ -29,16 +29,16 @@
                                                 Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
                                     </Trigger>
                                     <Trigger Property="IsKeyboardFocused" Value="True">
-                                        <Setter TargetName="Row" Property="Background"
-                                                Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                        <Setter TargetName="Row" Property="BorderBrush"
+                                                Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
                         </Setter.Value>
                     </Setter>
                 </Style>
-            </ListBox.ItemContainerStyle>
-            <ListBox.ItemTemplate>
+            </ItemsControl.Resources>
+            <ItemsControl.ItemTemplate>
                 <DataTemplate>
                     <StackPanel>
                         <Border Height="1" Margin="8,3" Background="{DynamicResource DividerStrokeColorDefaultBrush}">
@@ -53,18 +53,21 @@
                                 </Style>
                             </Border.Style>
                         </Border>
-                        <Grid Margin="9,7">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="29" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="{Binding Icon}"
-                                       FontSize="15" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Text="{Binding Label}" VerticalAlignment="Center" />
-                        </Grid>
+                        <Button Click="ChooseCommand" AutomationProperties.Name="{Binding AccessibleName}">
+                            <Grid Margin="7,5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="29" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="{Binding Icon}"
+                                           FontSize="15" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding Label}" VerticalAlignment="Center"
+                                           TextWrapping="Wrap" />
+                            </Grid>
+                        </Button>
                     </StackPanel>
                 </DataTemplate>
-            </ListBox.ItemTemplate>
-        </ListBox>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
     </Border>
 </Window>

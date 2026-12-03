@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <windowsx.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <shellapi.h>
@@ -30,6 +31,7 @@ Settings g_settings;
 int g_lockedRearChannel = -1;
 IAudioEndpointVolume* g_endpointVolume = nullptr;
 IMMDevice* g_currentDevice = nullptr;
+ComPtr<IMMDeviceEnumerator> g_deviceEnumerator;
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRestoreMessage = WM_APP + 2;
 constexpr UINT kOpenMenuMessage = WM_APP + 3;
@@ -40,6 +42,7 @@ constexpr UINT_PTR kAudioTimer = 2;
 NOTIFYICONDATAW g_trayIcon{};
 UINT g_taskbarCreated = 0;
 bool g_iconAdded = false;
+bool g_trayUsesVersion4 = false;
 
 using ShowPopupCallback = void (*)(HWND, LONG, LONG);
 using ShowNoticeCallback = void (*)(HWND);
@@ -199,9 +202,15 @@ public:
 VolumeCallback* g_callback = nullptr;
 UINT_PTR g_callbackGeneration = 0;
 
-HRESULT CreateDeviceEnumerator(IMMDeviceEnumerator** enumerator) {
-    return CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                            __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(enumerator));
+IMMDeviceEnumerator* DeviceEnumerator() {
+    if (!g_deviceEnumerator) {
+        IMMDeviceEnumerator* enumerator = nullptr;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                       __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator)))) {
+            g_deviceEnumerator.reset(enumerator);
+        }
+    }
+    return g_deviceEnumerator.get();
 }
 
 void CleanupAudio() {
@@ -227,15 +236,18 @@ bool CanSetBalance(IAudioEndpointVolume* volume) {
 }
 
 ComPtr<IMMDevice> FindActiveEndpoint(const std::wstring& deviceId) {
-    IMMDeviceEnumerator* enumerator = nullptr;
-    if (FAILED(CreateDeviceEnumerator(&enumerator))) return {};
-    const ComPtr<IMMDeviceEnumerator> devices(enumerator);
+    auto* devices = DeviceEnumerator();
+    if (!devices) return {};
 
     IMMDevice* device = nullptr;
     const HRESULT found = (deviceId.empty() || deviceId == L"default")
         ? devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)
         : devices->GetDevice(deviceId.c_str(), &device);
-    if (FAILED(found)) return {};
+    if (FAILED(found)) {
+        // Missing devices are routine. Reopen the enumerator on the next lookup after other errors.
+        if (found != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) g_deviceEnumerator.reset();
+        return {};
+    }
     ComPtr<IMMDevice> endpoint(device);
     DWORD state = 0;
     if (FAILED(endpoint->GetState(&state)) || state != DEVICE_STATE_ACTIVE) return {};
@@ -323,11 +335,13 @@ bool SaveTrayPreferences(const TrayPreferences& preferences) {
 
 std::vector<OutputDevice> GetOutputDevices() {
     std::vector<OutputDevice> outputs{{L"default", L"Windows default output"}};
-    IMMDeviceEnumerator* rawEnumerator = nullptr;
-    if (FAILED(CreateDeviceEnumerator(&rawEnumerator))) return outputs;
-    const ComPtr<IMMDeviceEnumerator> enumerator(rawEnumerator);
+    auto* enumerator = DeviceEnumerator();
+    if (!enumerator) return outputs;
     IMMDeviceCollection* rawDevices = nullptr;
-    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &rawDevices))) return outputs;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &rawDevices))) {
+        g_deviceEnumerator.reset();
+        return outputs;
+    }
     const ComPtr<IMMDeviceCollection> devices(rawDevices);
 
     UINT count = 0;
@@ -609,14 +623,18 @@ BALANCE_EXPORT void EndBalanceEdit() {
     EndBalancePreview(true);
     g_balanceDevices.clear();
 }
-BALANCE_EXPORT BOOL IsBalanceTrayIconPoint(LONG x, LONG y) {
-    if (!g_iconAdded) return FALSE;
+bool GetTrayIconBounds(RECT& bounds) {
+    if (!g_iconAdded) return false;
     NOTIFYICONIDENTIFIER icon{};
     icon.cbSize = sizeof(icon);
     icon.hWnd = g_trayIcon.hWnd;
     icon.uID = g_trayIcon.uID;
+    return SUCCEEDED(Shell_NotifyIconGetRect(&icon, &bounds));
+}
+
+BALANCE_EXPORT BOOL IsBalanceTrayIconPoint(LONG x, LONG y) {
     RECT bounds{};
-    return SUCCEEDED(Shell_NotifyIconGetRect(&icon, &bounds)) && PtInRect(&bounds, {x, y});
+    return GetTrayIconBounds(bounds) && PtInRect(&bounds, {x, y});
 }
 BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
     RECT bounds{};
@@ -624,6 +642,10 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
         const POINT position = BalancePopupPosition({x, y}, bounds.right - bounds.left, bounds.bottom - bounds.top);
         SetWindowPos(window, nullptr, position.x, position.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+}
+
+BALANCE_EXPORT void FocusTrayIcon() {
+    if (g_iconAdded) Shell_NotifyIconW(NIM_SETFOCUS, &g_trayIcon);
 }
 
 void ShowBalanceWindow(HWND owner, POINT anchor) {
@@ -634,6 +656,12 @@ bool SetTrayIconVisible(bool visible) {
     if (visible == g_iconAdded) return true;
     if (!Shell_NotifyIconW(visible ? NIM_ADD : NIM_DELETE, &g_trayIcon)) return false;
     g_iconAdded = visible;
+    // Explorer resets the callback version every time the icon is added.
+    g_trayUsesVersion4 = false;
+    if (visible) {
+        g_trayIcon.uVersion = NOTIFYICON_VERSION_4;
+        g_trayUsesVersion4 = Shell_NotifyIconW(NIM_SETVERSION, &g_trayIcon) != FALSE;
+    }
     return true;
 }
 
@@ -645,6 +673,34 @@ void ShowRestoreNotice(HWND owner) {
 void ShowTrayMenu(HWND hwnd) {
     POINT position{};
     if (GetCursorPos(&position)) g_showTrayPopup(hwnd, position.x, position.y);
+}
+
+void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam) {
+    const UINT event = g_trayUsesVersion4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
+    if (g_trayUsesVersion4 && HIWORD(lParam) != g_trayIcon.uID) return;
+
+    POINT anchor{};
+    switch (event) {
+    case WM_CONTEXTMENU: {
+        // Keyboard users may have parked their pointer elsewhere. Anchor to the icon itself.
+        RECT bounds{};
+        if (GetTrayIconBounds(bounds))
+            g_showTrayPopup(hwnd, bounds.right, bounds.top);
+        else
+            ShowTrayMenu(hwnd);
+        break;
+    }
+    case NIN_SELECT:
+    case NIN_KEYSELECT:
+        if (g_trayUsesVersion4) ShowBalanceWindow(hwnd, {GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)});
+        break;
+    case WM_RBUTTONUP:
+        if (!g_trayUsesVersion4) ShowTrayMenu(hwnd);
+        break;
+    case WM_LBUTTONUP:
+        if (!g_trayUsesVersion4 && GetCursorPos(&anchor)) ShowBalanceWindow(hwnd, anchor);
+        break;
+    }
 }
 
 BALANCE_EXPORT UINT GetTrayOptions() {
@@ -718,13 +774,12 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == kOpenMenuMessage || (msg == kTrayMessage && lParam == WM_RBUTTONUP)) {
+    if (msg == kOpenMenuMessage) {
         ShowTrayMenu(hwnd);
         return 0;
     }
-    if (msg == kTrayMessage && lParam == WM_LBUTTONUP) {
-        POINT position{};
-        if (GetCursorPos(&position)) ShowBalanceWindow(hwnd, position);
+    if (msg == kTrayMessage) {
+        HandleTrayIconEvent(hwnd, wParam, lParam);
         return 0;
     }
     if (msg == kRestoreMessage) {
@@ -815,7 +870,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     g_trayIcon.cbSize = sizeof(g_trayIcon);
     g_trayIcon.hWnd = hwnd;
     g_trayIcon.uID = 1;
-    g_trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     g_trayIcon.uCallbackMessage = kTrayMessage;
     const auto iconPath = ConfigPath().parent_path() / L"app.ico";
     const int iconWidth = GetSystemMetrics(SM_CXSMICON);
@@ -839,6 +894,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     KillTimer(hwnd, kAudioTimer);
     WindowBalance::Stop();
     CleanupAudio();
+    g_deviceEnumerator.reset();
     if (trayImage) DestroyIcon(trayImage);
     DestroyWindow(hwnd);
     CoUninitialize();

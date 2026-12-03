@@ -41,11 +41,7 @@ public partial class TrayMenuWindow : Window
 
     internal void BeginInteraction(nint handle)
     {
-        Commands.SelectedIndex = 0;
-        if (Commands.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem item)
-            item.Focus();
-        else
-            Commands.Focus();
+        Commands.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
 
         outsideClicks = new OutsideClickMonitor((clickedWindow, _, _, _) =>
         {
@@ -64,13 +60,9 @@ public partial class TrayMenuWindow : Window
         }));
     }
 
-    private void ChooseWithMouse(object sender, MouseButtonEventArgs e)
+    private void ChooseCommand(object sender, RoutedEventArgs e)
     {
-        if (sender is ListBoxItem { DataContext: MenuEntry entry })
-        {
-            e.Handled = true;
-            Execute(entry);
-        }
+        if (sender is Button { DataContext: MenuEntry entry }) Execute(entry);
     }
 
     private void HandleMenuKey(object sender, KeyEventArgs e)
@@ -79,11 +71,7 @@ public partial class TrayMenuWindow : Window
         {
             e.Handled = true;
             Close();
-        }
-        else if (e.Key is Key.Enter or Key.Space && Commands.SelectedItem is MenuEntry entry)
-        {
-            e.Handled = true;
-            Execute(entry);
+            NativeTray.FocusTrayIcon();
         }
     }
 
@@ -92,6 +80,8 @@ public partial class TrayMenuWindow : Window
         if (closing) return;
         Close();
         NativeTray.ExecuteTrayCommand(owner, entry.Command, x, y);
+        if (entry.Command is not (TrayCommand.Configure or TrayCommand.Exit))
+            NativeTray.FocusTrayIcon();
     }
 
     protected override void OnClosed(EventArgs e)

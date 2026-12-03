@@ -37,10 +37,10 @@ struct Session {
     // Report a change only when Windows accepted a write to the session.
     bool ApplyPan(int targetPan) {
         if (targetPan == pan) return false;
-        UINT32 channels = 0;
         Stereo current{};
-        if (FAILED(volume->GetChannelCount(&channels)) || channels != current.size()
-            || FAILED(volume->GetAllVolumes(channels, current.data()))) return false;
+        const auto channels = static_cast<UINT32>(current.size());
+        // GetAllVolumes rejects a channel count that no longer matches the session.
+        if (FAILED(volume->GetAllVolumes(channels, current.data()))) return false;
 
         // Recover the unpanned baseline for channels we last wrote. Keep any external
         // changes so dragging and restoring don't overwrite another app's volume update.
@@ -217,9 +217,12 @@ BOOL CALLBACK MatchWindow(HWND window, LPARAM data) {
 }
 
 void FindWindows(HWND preferred, WindowSearch& search) {
+    if (!search.missing) return;
     const LPARAM data = reinterpret_cast<LPARAM>(&search);
-    if (search.missing && MatchWindow(preferred, data) && MatchWindow(GetForegroundWindow(), data))
-        EnumWindows(MatchWindow, data);
+    if (preferred && !MatchWindow(preferred, data)) return;
+    const HWND foreground = GetForegroundWindow();
+    if (foreground && foreground != preferred && !MatchWindow(foreground, data)) return;
+    EnumWindows(MatchWindow, data);
 }
 
 void TrackWindows(HWND preferred) {
@@ -238,15 +241,17 @@ void TrackWindows(HWND preferred) {
 
     // Browser audio helpers can share the window process's executable but have no window of their own.
     const auto parents = ReadProcessParents();
+    WindowSearch parentSearch{0, true};
     for (auto& session : g_sessions) {
-        if (!session.window) session.parentProcess = SameExecutableParent(session.process, parents);
+        if (session.window) continue;
+        session.parentProcess = SameExecutableParent(session.process, parents);
+        if (session.parentProcess) ++parentSearch.missing;
     }
-    search.useParent = true;
-    FindWindows(preferred, search);
+    FindWindows(preferred, parentSearch);
 }
 
 bool ReadWindowBounds(HWND window, RECT& bounds) {
-    if (!window || !IsWindowVisible(window) || IsIconic(window)) return false;
+    if (!IsWindowVisible(window) || IsIconic(window)) return false;
     if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) {
         const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         const bool found = GetWindowRect(window, &bounds);
@@ -344,11 +349,13 @@ void QueuePositionUpdate() {
 
 void CALLBACK WindowMoved(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD) {
     if (!g_owner || !window || object != OBJID_WINDOW || child != CHILDID_SELF) return;
+    bool needsUpdate = false;
     for (auto& session : g_sessions) {
-        if (session.window != window) continue;
+        if (!session.active || session.window != window) continue;
         session.moved = true;
-        QueuePositionUpdate();
+        needsUpdate = true;
     }
+    if (needsUpdate) QueuePositionUpdate();
 }
 
 void CALLBACK DragChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG, LONG, DWORD, DWORD) {

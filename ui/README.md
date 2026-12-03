@@ -33,3 +33,14 @@ The tray's native Windows library is bundled into the executable. Run the execut
 ## Check window panning
 
 On Windows, play stereo audio in an app with a visible window and enable **Balance audio by window position** from the tray menu. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the tray setting off and confirm that playback returns to its previous balance.
+
+## Accessibility requirements
+
+Verify these behaviors on Windows for changes to the tray or balance controls.
+
+- **Keyboard.** Open the balance panel and commands from the notification area without a mouse. Reach every enabled control with Tab, activate commands with Enter or Space, and dismiss a popup with Escape. Applying or canceling a balance edit should return focus to the tray icon when it is visible.
+- **Screen readers.** With Narrator, verify that controls expose their purpose, sliders expose their values and direction, and tray settings announce their on or off state. Tray commands should expose the UI Automation Invoke pattern.
+- **Status messages.** Trigger an unavailable-output message, a balance restore, and an applied window pan. Verify that the messages are announced without moving focus and that actionable errors stay visible in the balance panel.
+- **Visual access.** Check light, dark, and Windows contrast themes at 100% and 200% display scaling. Verify that keyboard focus, slider values, and setting states are visible and text remains readable.
+
+Use Narrator and [Accessibility Insights for Windows](https://accessibilityinsights.io/docs/windows/overview/) to check the keyboard workflow and UI Automation properties.

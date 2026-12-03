@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 
@@ -23,8 +24,12 @@ public partial class SpeakerSlider : UserControl
     {
         pendingWheelDelta = 0;
         IsEnabled = available;
+        double previous = TrackSlider.Value;
         TrackSlider.Value = position;
-        UpdateReadout();
+        AutomationProperties.SetHelpText(TrackSlider,
+            $"Negative values favor {LowLabel.ToLowerInvariant()}. Positive values favor {HighLabel.ToLowerInvariant()}. Zero is centered.");
+        // ValueChanged already refreshed the readout when the slider moved.
+        if (TrackSlider.Value == previous) UpdateReadout();
     }
 
     internal void FocusTrack() => TrackSlider.Focus();
@@ -43,6 +48,7 @@ public partial class SpeakerSlider : UserControl
             > 0 => $"{HighLabel} {Position}%",
             _ => "Center"
         };
+        AutomationProperties.SetItemStatus(TrackSlider, Readout.Text);
     }
 
     private void Scroll(object sender, MouseWheelEventArgs e)
