@@ -26,12 +26,12 @@ Settings LoadSettings(const std::filesystem::path& path) {
     FILE* file = _wfopen(path.c_str(), L"r");
     bool writeDefault = !file && errno == ENOENT;
     if (file) {
-        wchar_t deviceId[256]{};
+        wchar_t deviceId[1024]{};
         float left = 0.0f, right = 0.0f;
         int showIcon = 1, notifyOnRestore = 1, panWindows = 0;
         int rearBalance = NoRearBalance, fade = 0;
         // Older bal.txt files can end after any of the optional fields on the first line.
-        const int fields = fwscanf(file, L"%255ls %f %f %d %d %d %d %d", deviceId, &left, &right,
+        const int fields = fwscanf(file, L"%1023ls %f %f %d %d %d %d %d", deviceId, &left, &right,
                                    &showIcon, &notifyOnRestore, &rearBalance, &fade, &panWindows);
         const bool validOutput = fields >= 3 && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f;
         if (validOutput) {

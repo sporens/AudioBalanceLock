@@ -325,6 +325,24 @@ bool SetStartAtSignIn(bool enabled) {
         == ERROR_SUCCESS;
 }
 
+// Drops the Run entry when the executable it points at no longer exists.
+void PruneStaleStartupEntry() {
+    wchar_t command[32768]{};
+    DWORD size = sizeof(command);
+    if (RegGetValueW(HKEY_CURRENT_USER, kStartupKey, kStartupEntry,
+                     RRF_RT_REG_SZ, nullptr, command, &size) != ERROR_SUCCESS)
+        return;
+
+    const std::wstring value = command;
+    if (value.size() < 3 || value.front() != L'"') return;
+    const size_t closing = value.find(L'"', 1);
+    if (closing == std::wstring::npos) return;
+
+    const std::filesystem::path target = value.substr(1, closing - 1);
+    if (std::filesystem::exists(target)) return;
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kStartupKey, kStartupEntry);
+}
+
 bool SaveTrayPreferences(const TrayPreferences& preferences) {
     Settings updated = g_settings;
     updated.tray = preferences;
@@ -541,6 +559,22 @@ constexpr UINT kNotifyOption = 2;
 constexpr UINT kStartupOption = 4;
 constexpr UINT kPanWindowsOption = 8;
 
+// Pin every value so a reordering here fails the build instead of the app.
+static_assert(static_cast<int>(CommitResult::Success) == 0);
+static_assert(static_cast<int>(CommitResult::DeviceUnavailable) == 1);
+static_assert(static_cast<int>(CommitResult::SaveFailed) == 2);
+static_assert(static_cast<unsigned>(TrayCommand::Restore) == 1);
+static_assert(static_cast<unsigned>(TrayCommand::Configure) == 2);
+static_assert(static_cast<unsigned>(TrayCommand::Exit) == 4);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleIcon) == 5);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleNotifications) == 6);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleStartup) == 7);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleWindowBalance) == 8);
+static_assert(kShowIconOption == 1);
+static_assert(kNotifyOption == 2);
+static_assert(kStartupOption == 4);
+static_assert(kPanWindowsOption == 8);
+
 CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position, int rearBalance, int fade) {
     if (!device || !PrepareBalancePreview(*device))
         return CommitResult::DeviceUnavailable;
@@ -649,7 +683,7 @@ BALANCE_EXPORT void FocusTrayIcon() {
 }
 
 void ShowBalanceWindow(HWND owner, POINT anchor) {
-    g_showBalancePopup(owner, anchor.x, anchor.y);
+    if (g_showBalancePopup) g_showBalancePopup(owner, anchor.x, anchor.y);
 }
 
 bool SetTrayIconVisible(bool visible) {
@@ -841,6 +875,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         }
         return 1;
     }
+
+    PruneStaleStartupEntry();
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     g_settings = LoadSettings(ConfigPath());
