@@ -3,7 +3,10 @@ param(
     [string] $Architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(),
     [string] $OutputDirectory,
     [switch] $FrameworkDependent,
-    [string] $ToolchainDirectory
+    [string] $ToolchainDirectory,
+    [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
+    [string] $ReleaseVersion,
+    [switch] $DisableReleaseUpdates
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +37,7 @@ try {
         '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
         'ui/native/main.cpp', 'ui/native/settings.cpp', 'ui/native/window_balance.cpp',
         $resource, '-o', $nativeDll,
-        '-lole32', '-lshell32', '-luuid', '-ladvapi32', '-lgdi32', '-ldwmapi'
+        '-lole32', '-lshell32', '-luuid', '-ladvapi32', '-lgdi32', '-ldwmapi', '-lcomctl32'
     )
     & "$toolchain\$target-w64-mingw32-clang++.exe" @nativeArgs
     if ($LASTEXITCODE) { throw 'Building the native tray library failed.' }
@@ -47,6 +50,11 @@ try {
         "-p:EnableCompressionInSingleFile=$selfContained", '-p:DebugType=embedded',
         "-p:NativeTrayPath=$nativeDll", '-o', $OutputDirectory
     )
+    if ($ReleaseVersion) {
+        $edition = if ($FrameworkDependent) { 'Compact' } else { 'SelfContained' }
+        $publishArgs += "-p:Version=$ReleaseVersion", "-p:AudioBalanceUpdateEdition=$edition"
+    }
+    if ($DisableReleaseUpdates) { $publishArgs += '-p:EnableReleaseUpdates=false' }
     dotnet @publishArgs
     if ($LASTEXITCODE) { throw 'Publishing the XAML application failed.' }
 }

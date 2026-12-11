@@ -9,8 +9,11 @@
     <ApplicationManifest>../app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Updates/**/*.cs" />
     <None Include="$(NativeTrayPath)" Link="AudioBalanceNative.dll"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
           Condition="'$(NativeTrayPath)' != ''" />
   </ItemGroup>
+  <Import Project="Updates/Updates.props"
+          Condition="'$(EnableReleaseUpdates)' != 'false' and Exists('Updates/Updates.props')" />
 </Project>

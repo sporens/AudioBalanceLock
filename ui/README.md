@@ -30,6 +30,10 @@ The first command writes `releases\xaml-single-x86\AudioBalanceLock.exe`. The se
 
 The tray's native Windows library is bundled into the executable. Run the executable from the output directory for the architecture and edition you chose.
 
+To prepare an official release, build a `vMAJOR.MINOR.PATCH` tag. The workflow embeds that version and the edition in each executable. Attach the six named executables and a single `SHA256SUMS.txt` that combines all three checksum files to the matching GitHub Release. Local builds can use `-ReleaseVersion MAJOR.MINOR.PATCH` to opt in to startup update checks.
+
+The updater lives in `ui/Updates`. To omit it, pass `-DisableReleaseUpdates` to `build.ps1` or set `EnableReleaseUpdates=false` when publishing with MSBuild. The project also builds if the entire `ui/Updates` directory is removed.
+
 ## Check window panning
 
 On Windows, play stereo audio in an app with a visible window and enable **Balance audio by window position** from the tray menu. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the tray setting off and confirm that playback returns to its previous balance.

@@ -83,6 +83,9 @@ internal static class NativeTray
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void EndBalanceEdit();
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern bool ConfirmAction(nint owner, string instruction, string details, string action, bool warning);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern bool IsBalanceTrayIconPoint(int x, int y);
 

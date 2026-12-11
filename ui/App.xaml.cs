@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -11,6 +12,8 @@ public partial class App : Application
     private BalanceNotice? restoreNotice;
     private BalanceNotice? moveNotice;
     private TrayMenuWindow? trayMenu;
+    private bool showingBalanceError;
+    private bool restartRequested;
 
     [STAThread]
     public static int Start(string[] args)
@@ -18,11 +21,38 @@ public partial class App : Application
         var app = new App();
         app.InitializeComponent();
         bool startup = args.Length == 1 && args[0].Equals("--startup", StringComparison.OrdinalIgnoreCase);
-        return NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
+        int result = NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
             app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice);
+        // The tray has finished cleaning up and released the single-instance mutex.
+        return result == 0 && app.restartRequested ? Relaunch() : result;
     }
 
     private void RequestShutdown() => Dispatcher.BeginInvoke(new Action(() => Shutdown()));
+
+    private static int Relaunch()
+    {
+        try
+        {
+            var launch = new ProcessStartInfo(Environment.ProcessPath
+                ?? throw new InvalidOperationException("The executable path is unavailable."));
+            string entryPath = Environment.GetCommandLineArgs()[0];
+            if (Path.GetFileName(launch.FileName).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) &&
+                entryPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                launch.ArgumentList.Add(entryPath);
+            }
+
+            using var process = Process.Start(launch);
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError("Could not restart Audio Balance Lock: {0}", error);
+            MessageBox.Show($"Could not restart Audio Balance Lock.\n\n{error.Message}",
+                "Audio Balance Lock", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return 1;
+        }
+    }
 
     private void ShowRestoreNotice(nint owner)
     {
@@ -81,7 +111,7 @@ public partial class App : Application
 
     private void ShowTrayMenu(nint owner, int x, int y)
     {
-        if (Dispatcher.HasShutdownStarted) return;
+        if (showingBalanceError || restartRequested || Dispatcher.HasShutdownStarted) return;
 
         try
         {
@@ -113,7 +143,7 @@ public partial class App : Application
 
     private void ShowBalance(nint owner, int x, int y)
     {
-        if (Dispatcher.HasShutdownStarted) return;
+        if (showingBalanceError || restartRequested || Dispatcher.HasShutdownStarted) return;
 
         try
         {
@@ -138,18 +168,68 @@ public partial class App : Application
         }
         catch (Exception error)
         {
+            HandleBalanceError(owner, error);
+        }
+    }
+
+    private void HandleBalanceError(nint owner, Exception error)
+    {
+        Trace.TraceError("Could not open the balance window: {0}", error);
+        showingBalanceError = true;
+        try
+        {
+            CleanUpBalanceEdit();
+            string details = error.GetBaseException().Message;
+            try
+            {
+                restartRequested = NativeTray.ConfirmAction(owner, "Could not open the balance window.", details,
+                    "Restart Audio Balance Lock", warning: true);
+            }
+            catch (Exception dialogError)
+            {
+                Trace.TraceError("Could not show the balance error dialog: {0}", dialogError);
+                restartRequested = MessageBox.Show(
+                    $"Could not open the balance window.\n\n{details}\n\nRestart Audio Balance Lock?",
+                    "Audio Balance Lock", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) == MessageBoxResult.Yes;
+            }
+            if (restartRequested) RequestShutdown();
+        }
+        finally
+        {
+            showingBalanceError = false;
+        }
+    }
+
+    private void CleanUpBalanceEdit()
+    {
+        try
+        {
+            if (balanceWindow != null)
+                balanceWindow.Close(); // OnClosed ends the balance edit.
+            else
+                NativeTray.EndBalanceEdit();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError("Could not clean up the balance window: {0}", error);
+        }
+        finally
+        {
             balanceWindow = null;
-            NativeTray.EndBalanceEdit();
-            Trace.TraceError("Could not open the balance window: {0}", error);
-            MessageBox.Show($"Could not open the balance window.\n\n{error.GetBaseException().Message}",
-                "Audio Balance Lock",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 }
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
-    public static int Main(string[] args) => App.Start(args);
+    public static int Main(string[] args)
+    {
+        int? exitCode = null;
+        HandleStartupCommand(args, ref exitCode);
+        return exitCode ?? App.Start(args);
+    }
+
+    static partial void HandleStartupCommand(string[] args, ref int? exitCode);
 }

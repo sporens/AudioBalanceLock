@@ -16,6 +16,8 @@ Audio Balance Lock uses WPF and follows the Windows light or dark theme. Both th
 - For a recent build, open a successful run of [XAML Windows builds](https://github.com/sporens/AudioBalanceLock/actions/workflows/build-xaml.yml) and download the ZIP under **Artifacts**. Choose the package for your architecture. Each package contains the self-contained and compact executables plus SHA-256 checksums.
 - The self-contained executable includes .NET. The compact executable requires the .NET 10 Desktop Runtime for the same architecture.
 
+Versioned release builds check GitHub on normal startup. **Update and restart** installs a verified download for the same architecture and edition. The executable keeps its current name and location, and the update keeps the preceding executable as a `.previous` file. Close the prompt to continue using the current version.
+
 The workflow runs for relevant changes pushed to main and for pull requests targeting main. You can also start it from **Actions → XAML Windows builds → Run workflow**. For local build commands and exact filenames, see the [build guide](ui/README.md).
 
 ## Screenshots

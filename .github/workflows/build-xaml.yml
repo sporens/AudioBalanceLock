@@ -3,6 +3,7 @@ name: XAML Windows builds
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - 'ui/**'
       - 'app.rc'
@@ -71,10 +72,14 @@ jobs:
           $machine = @{arm64 = 0xAA64; x64 = 0x8664; x86 = 0x014C}[$arch]
           $artifact = Join-Path $env:GITHUB_WORKSPACE "build/xaml-$arch"
           New-Item -ItemType Directory -Path $artifact -Force | Out-Null
+          $release = @{}
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+              $release.ReleaseVersion = $env:GITHUB_REF_NAME.Substring(1)
+          }
           foreach ($compact in @($false, $true)) {
               $flavor = if ($compact) { 'compact' } else { 'single' }
               $publish = Join-Path $env:RUNNER_TEMP "publish-$arch-$flavor"
-              & ./ui/build.ps1 -Architecture $arch -FrameworkDependent:$compact -OutputDirectory $publish -ToolchainDirectory $env:LLVM_MINGW_BIN
+              & ./ui/build.ps1 -Architecture $arch -FrameworkDependent:$compact -OutputDirectory $publish -ToolchainDirectory $env:LLVM_MINGW_BIN @release
 
               $files = @(Get-ChildItem -LiteralPath $publish -Force)
               if ($files.Count -ne 1 -or $files[0].Name -ne 'AudioBalanceLock.exe') {

@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <windowsx.h>
+#include <commctrl.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <shellapi.h>
@@ -23,6 +24,7 @@
 #pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "Advapi32.lib")
+#pragma comment(lib, "Comctl32.lib")
 #endif
 
 // Settings and audio state are owned by the tray thread.
@@ -657,6 +659,34 @@ BALANCE_EXPORT void EndBalanceEdit() {
     EndBalancePreview(true);
     g_balanceDevices.clear();
 }
+
+BALANCE_EXPORT BOOL ConfirmAction(HWND owner, const wchar_t* instruction, const wchar_t* details,
+                                  const wchar_t* action, BOOL warning) {
+    constexpr int actionButton = 100;
+    const TASKDIALOG_BUTTON button{actionButton, action};
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize = sizeof(dialog);
+    dialog.hwndParent = IsWindowVisible(owner) ? owner : nullptr;
+    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+    dialog.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    dialog.pszWindowTitle = L"Audio Balance Lock";
+    dialog.pszMainIcon = warning ? TD_WARNING_ICON : TD_INFORMATION_ICON;
+    dialog.pszMainInstruction = instruction;
+    dialog.pszContent = details;
+    dialog.cButtons = 1;
+    dialog.pButtons = &button;
+    dialog.nDefaultButton = IDCLOSE;
+
+    int selection = IDCLOSE;
+    if (SUCCEEDED(TaskDialogIndirect(&dialog, &selection, nullptr, nullptr)))
+        return selection == actionButton;
+
+    const std::wstring message = std::wstring(instruction) + L"\n\n" + details + L"\n\n" + action + L"?";
+    return MessageBoxW(owner, message.c_str(), L"Audio Balance Lock",
+                       MB_YESNO | (warning ? MB_ICONWARNING : MB_ICONINFORMATION) |
+                       MB_DEFBUTTON2) == IDYES;
+}
+
 bool GetTrayIconBounds(RECT& bounds) {
     if (!g_iconAdded) return false;
     NOTIFYICONIDENTIFIER icon{};
