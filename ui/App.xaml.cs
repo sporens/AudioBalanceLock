@@ -141,7 +141,8 @@ public partial class App : Application
             balanceWindow = null;
             NativeTray.EndBalanceEdit();
             Trace.TraceError("Could not open the balance window: {0}", error);
-            MessageBox.Show("Could not open the balance window.", "Audio Balance Lock",
+            MessageBox.Show($"Could not open the balance window.\n\n{error.GetBaseException().Message}",
+                "Audio Balance Lock",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
