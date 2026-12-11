@@ -10,6 +10,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Updates/**/*.cs" />
+    <AssemblyMetadata Include="BuildEdition" Value="$(AudioBalanceBuildEdition)"
+                      Condition="'$(AudioBalanceBuildEdition)' != ''" />
+    <AssemblyMetadata Include="ReleaseBuild" Value="true"
+                      Condition="'$(AudioBalanceReleaseBuild)' == 'true'" />
     <None Include="$(NativeTrayPath)" Link="AudioBalanceNative.dll"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
           Condition="'$(NativeTrayPath)' != ''" />

@@ -1,7 +1,5 @@
 <Project>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)**/*.cs" />
-    <AssemblyMetadata Include="UpdateEdition" Value="$(AudioBalanceUpdateEdition)"
-                      Condition="'$(AudioBalanceUpdateEdition)' != ''" />
   </ItemGroup>
 </Project>

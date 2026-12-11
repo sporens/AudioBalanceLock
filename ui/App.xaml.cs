@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -12,6 +13,7 @@ public partial class App : Application
     private BalanceNotice? restoreNotice;
     private BalanceNotice? moveNotice;
     private TrayMenuWindow? trayMenu;
+    private AboutWindow? aboutWindow;
     private bool showingBalanceError;
     private bool restartRequested;
 
@@ -122,7 +124,7 @@ public partial class App : Application
                 return;
             }
 
-            var menu = new TrayMenuWindow(owner, x, y);
+            var menu = new TrayMenuWindow(owner, x, y, () => ShowAbout(owner));
             var interop = new WindowInteropHelper(menu) { Owner = owner };
             menu.Loaded += (_, _) =>
             {
@@ -140,6 +142,37 @@ public partial class App : Application
             Trace.TraceError("Could not open the tray menu: {0}", error);
         }
     }
+
+    private void ShowAbout(nint owner)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+
+        try
+        {
+            if (aboutWindow != null)
+            {
+                aboutWindow.Activate();
+                return;
+            }
+
+            Func<Window, Action<string>, Task>? checkForUpdates = null;
+            ConfigureAboutUpdates(ref checkForUpdates);
+            var window = new AboutWindow(checkForUpdates);
+            new WindowInteropHelper(window).Owner = owner;
+            window.Closed += (_, _) => aboutWindow = null;
+            aboutWindow = window;
+            window.Show();
+        }
+        catch (Exception error)
+        {
+            aboutWindow = null;
+            Trace.TraceError("Could not open the About window: {0}", error);
+            MessageBox.Show("Could not open the About window.", "Audio Balance Lock",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    partial void ConfigureAboutUpdates(ref Func<Window, Action<string>, Task>? checkForUpdates);
 
     private void ShowBalance(nint owner, int x, int y)
     {

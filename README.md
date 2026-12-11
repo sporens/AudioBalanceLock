@@ -39,6 +39,8 @@ Right-click the tray icon to open the menu. Choose **Restore balance** to reappl
 
 The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the app follows changes to the default output.
 
+Choose **About…** from the tray menu to see your app version, edition, architecture, and .NET runtime. The window links to the GitHub repository and lets you check for updates. Builds without in-app updates link directly to GitHub Releases.
+
 ### Balance audio by window position
 
 Right-click the tray icon and enable **Balance audio by window position**. This setting is off by default and applies to stereo audio sessions on the selected output.

@@ -6,7 +6,7 @@ namespace AudioBalanceLock.Updates;
 
 internal static class UpdateInteraction
 {
-    internal static bool Confirm(Version version) => NativeTray.ConfirmAction(0,
+    internal static bool Confirm(Version version, nint owner) => NativeTray.ConfirmAction(owner,
         $"Audio Balance Lock {version} is available.",
         "Download the GitHub release and restart to install it.",
         "Update and restart", warning: false);

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
 using AudioBalanceLock.Updates;
 
 namespace AudioBalanceLock;
@@ -10,12 +11,13 @@ namespace AudioBalanceLock;
 public partial class App
 {
     private readonly CancellationTokenSource updateCancellation = new();
+    private bool checkingForUpdates;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        if (!UpdateInstaller.CompleteRestart(e.Args))
-            _ = OfferUpdateAsync(updateCancellation.Token);
+        if (!UpdateInstaller.CompleteRestart(e.Args) && GitHubReleases.CanCheck)
+            _ = CheckForUpdatesAsync();
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -24,29 +26,44 @@ public partial class App
         base.OnExit(e);
     }
 
-    private async Task OfferUpdateAsync(CancellationToken cancellation)
+    partial void ConfigureAboutUpdates(ref Func<Window, Action<string>, Task>? checkForUpdates)
     {
-        GitHubReleases.Release? release;
-        try
+        if (GitHubReleases.CanCheck) checkForUpdates = CheckForUpdatesAsync;
+    }
+
+    private async Task CheckForUpdatesAsync(Window? owner = null, Action<string>? report = null)
+    {
+        if (checkingForUpdates)
         {
-            release = await GitHubReleases.CheckAsync(cancellation);
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception error)
-        {
-            Trace.TraceWarning("Could not check GitHub for an update: {0}", error);
+            report?.Invoke("An update check is already in progress.");
             return;
         }
 
-        if (release == null || cancellation.IsCancellationRequested || restartRequested || showingBalanceError)
-            return;
-
+        checkingForUpdates = true;
+        var cancellation = updateCancellation.Token;
+        bool preparingUpdate = false;
         try
         {
-            if (!UpdateInteraction.Confirm(release.Version)) return;
+            report?.Invoke("Checking for updates…");
+            var release = await GitHubReleases.CheckAsync(cancellation);
+            if (cancellation.IsCancellationRequested || restartRequested || owner is { IsVisible: false }) return;
+            if (release == null)
+            {
+                report?.Invoke("No newer compatible release was found.");
+                return;
+            }
+            if (showingBalanceError)
+            {
+                report?.Invoke($"Version {release.Version} is available. Close the error dialog and check again.");
+                return;
+            }
+
+            report?.Invoke($"Version {release.Version} is available.");
+            nint handle = owner == null ? 0 : new WindowInteropHelper(owner).Handle;
+            if (!UpdateInteraction.Confirm(release.Version, handle)) return;
+
+            preparingUpdate = true;
+            report?.Invoke("Downloading and verifying the update…");
             using var update = await UpdateInstaller.PrepareAsync(release, cancellation);
             if (cancellation.IsCancellationRequested || restartRequested) return;
 
@@ -55,8 +72,19 @@ public partial class App
         }
         catch (Exception error)
         {
-            if (!cancellation.IsCancellationRequested)
-                UpdateInteraction.ShowError($"Could not prepare the update.\n\n{error.Message}");
+            if (cancellation.IsCancellationRequested) return;
+            string message = preparingUpdate ? "Could not prepare the update." : "Could not check GitHub for updates.";
+            if (preparingUpdate && (owner == null || !owner.IsVisible))
+                UpdateInteraction.ShowError($"{message}\n\n{error.Message}");
+            else
+            {
+                Trace.TraceWarning("{0} {1}", message, error);
+                report?.Invoke($"{message} {error.Message}");
+            }
+        }
+        finally
+        {
+            checkingForUpdates = false;
         }
     }
 }

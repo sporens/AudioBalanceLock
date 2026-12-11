@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -12,8 +11,8 @@ namespace AudioBalanceLock.Updates;
 
 internal static class GitHubReleases
 {
-    private const string Repository = "sporens/AudioBalanceLock";
     private const long MaxAssetSize = 128 * 1024 * 1024;
+    private static readonly string? AssetName = GetAssetName();
     private static readonly HttpClient GitHub = new()
     {
         Timeout = TimeSpan.FromSeconds(15),
@@ -27,15 +26,10 @@ internal static class GitHubReleases
 
     internal sealed record Release(Version Version, Uri Asset, Uri Checksums, long Size);
 
-    internal static async Task<Release?> CheckAsync(CancellationToken cancellation)
-    {
-        var assembly = typeof(GitHubReleases).Assembly;
-        string? edition = null;
-        foreach (var metadata in assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
-        {
-            if (metadata.Key == "UpdateEdition") edition = metadata.Value;
-        }
+    internal static bool CanCheck => AssetName != null;
 
+    private static string? GetAssetName()
+    {
         string? architecture = RuntimeInformation.ProcessArchitecture switch
         {
             Architecture.Arm64 => "arm64",
@@ -44,19 +38,25 @@ internal static class GitHubReleases
             _ => null
         };
 
-        if (architecture == null || edition is not ("Compact" or "SelfContained") ||
-            assembly.GetName().Version is not Version current || Environment.ProcessPath is not string executable ||
+        if (!AppInfo.IsReleaseBuild || architecture == null || AppInfo.Edition is not ("Compact" or "SelfContained") ||
+            Environment.ProcessPath is not string executable ||
             Path.GetFileName(executable).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        string suffix = edition == "Compact" ? "-Compact" : "";
-        string assetName = $"AudioBalanceLock-{architecture}{suffix}.exe";
-        using var response = await GitHub.GetAsync($"https://api.github.com/repos/{Repository}/releases/latest",
+        string suffix = AppInfo.Edition == "Compact" ? "-Compact" : "";
+        return $"AudioBalanceLock-{architecture}{suffix}.exe";
+    }
+
+    internal static async Task<Release?> CheckAsync(CancellationToken cancellation)
+    {
+        if (AssetName == null) return null;
+
+        using var response = await GitHub.GetAsync($"https://api.github.com/repos/{AppInfo.GitHubRepository}/releases/latest",
             cancellation).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         using var release = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false));
-        return SelectUpdate(release.RootElement, new Version(current.Major, current.Minor, current.Build), assetName);
+        return SelectUpdate(release.RootElement, AppInfo.Version, AssetName);
     }
 
     private static Release? SelectUpdate(JsonElement release, Version current, string assetName)
@@ -78,7 +78,7 @@ internal static class GitHubReleases
         }
 
         if (!hasChecksums || size <= 0 || size > MaxAssetSize) return null;
-        string downloads = $"https://github.com/{Repository}/releases/download/{tag}/";
+        string downloads = $"{AppInfo.ReleasesUrl}/download/{tag}/";
         return new Release(version, new Uri(downloads + assetName), new Uri(downloads + "SHA256SUMS.txt"), size);
     }
 

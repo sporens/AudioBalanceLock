@@ -43,16 +43,16 @@ try {
     if ($LASTEXITCODE) { throw 'Building the native tray library failed.' }
 
     $selfContained = (-not $FrameworkDependent).ToString().ToLowerInvariant()
+    $edition = if ($FrameworkDependent) { 'Compact' } else { 'SelfContained' }
     $publishArgs = @(
         'publish', "$PSScriptRoot\AudioBalanceLock.csproj", '-c', 'Release',
         '-r', "win-$Architecture", '--self-contained', $selfContained,
         '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true',
         "-p:EnableCompressionInSingleFile=$selfContained", '-p:DebugType=embedded',
-        "-p:NativeTrayPath=$nativeDll", '-o', $OutputDirectory
+        "-p:NativeTrayPath=$nativeDll", "-p:AudioBalanceBuildEdition=$edition", '-o', $OutputDirectory
     )
     if ($ReleaseVersion) {
-        $edition = if ($FrameworkDependent) { 'Compact' } else { 'SelfContained' }
-        $publishArgs += "-p:Version=$ReleaseVersion", "-p:AudioBalanceUpdateEdition=$edition"
+        $publishArgs += "-p:Version=$ReleaseVersion", '-p:AudioBalanceReleaseBuild=true'
     }
     if ($DisableReleaseUpdates) { $publishArgs += '-p:EnableReleaseUpdates=false' }
     dotnet @publishArgs

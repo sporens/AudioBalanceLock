@@ -15,7 +15,7 @@ public partial class TrayMenuWindow : Window
     private OutsideClickMonitor? outsideClicks;
     private bool closing;
 
-    internal TrayMenuWindow(nint owner, int x, int y)
+    internal TrayMenuWindow(nint owner, int x, int y, Action showAbout)
     {
         this.owner = owner;
         this.x = x;
@@ -24,20 +24,29 @@ public partial class TrayMenuWindow : Window
         var options = NativeTray.GetTrayOptions();
         Commands.ItemsSource = new[]
         {
-            new MenuEntry(TrayCommand.Restore, "Restore balance", "\uE72C"),
-            new MenuEntry(TrayCommand.Configure, "Set balance…", "\uE713"),
+            Command(TrayCommand.Restore, "Restore balance", "\uE72C"),
+            Command(TrayCommand.Configure, "Set balance…", "\uE713"),
             Setting(TrayCommand.ToggleIcon, "Show tray icon", options.HasFlag(TrayOptions.ShowIcon), true),
             Setting(TrayCommand.ToggleNotifications, "Notify when balance is restored",
                 options.HasFlag(TrayOptions.Notify)),
             Setting(TrayCommand.ToggleStartup, "Start at sign-in", options.HasFlag(TrayOptions.Startup)),
             Setting(TrayCommand.ToggleWindowBalance, "Balance audio by window position",
                 options.HasFlag(TrayOptions.PanWindows)),
-            new MenuEntry(TrayCommand.Exit, "Exit", "\uE8BB", StartsGroup: true)
+            new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true),
+            Command(TrayCommand.Exit, "Exit", "\uE8BB")
         };
     }
 
-    private static MenuEntry Setting(TrayCommand command, string label, bool enabled, bool startsGroup = false)
-        => new(command, label, enabled ? Checkmark : "", startsGroup, enabled);
+    private MenuEntry Setting(TrayCommand command, string label, bool enabled, bool startsGroup = false)
+        => Command(command, label, enabled ? Checkmark : "", startsGroup, enabled);
+
+    private MenuEntry Command(TrayCommand command, string label, string icon,
+        bool startsGroup = false, bool? enabled = null) => new(() =>
+        {
+            NativeTray.ExecuteTrayCommand(owner, command, x, y);
+            if (command is not (TrayCommand.Configure or TrayCommand.Exit))
+                NativeTray.FocusTrayIcon();
+        }, label, icon, startsGroup, enabled);
 
     internal void BeginInteraction(nint handle)
     {
@@ -79,9 +88,7 @@ public partial class TrayMenuWindow : Window
     {
         if (closing) return;
         Close();
-        NativeTray.ExecuteTrayCommand(owner, entry.Command, x, y);
-        if (entry.Command is not (TrayCommand.Configure or TrayCommand.Exit))
-            NativeTray.FocusTrayIcon();
+        entry.Invoke();
     }
 
     protected override void OnClosed(EventArgs e)
@@ -91,7 +98,7 @@ public partial class TrayMenuWindow : Window
         base.OnClosed(e);
     }
 
-    private sealed record MenuEntry(TrayCommand Command, string Label, string Icon,
+    private sealed record MenuEntry(Action Invoke, string Label, string Icon,
         bool StartsGroup = false, bool? Enabled = null)
     {
         public string AccessibleName => Enabled switch
