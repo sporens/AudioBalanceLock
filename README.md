@@ -3,6 +3,8 @@
 Audio Balance Lock is a Windows tray utility that keeps your preferred left/right audio balance on one output device. It gives you a slider in the system tray and reapplies the saved balance when Windows reports a volume change. It can also pan stereo apps as you move their windows across the desktop.
 
 ## Why use a balance lock?
+This is what Windows does today.
+<img width="870" height="720" alt="n2X34rqFpk" src="https://github.com/user-attachments/assets/6c724a18-3173-4eb8-8f16-1031a041cb5e" />
 
 Windows lets you adjust individual channel levels, but its built-in volume controls have no option to lock a preferred left/right ratio. The master volume and channel levels are separate controls for each output device. Windows, other apps, and device software can update those levels, so a manual balance adjustment can drift or be reset. The behavior can vary with the output device and its driver. [Microsoft Core Audio endpoint volume documentation](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nn-endpointvolume-iaudioendpointvolume)
 
