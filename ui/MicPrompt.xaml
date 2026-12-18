@@ -14,7 +14,7 @@
                    AutomationProperties.LiveSetting="Polite">
             <Run x:Name="Attempt" /><Run x:Name="AppNames" FontWeight="SemiBold" Text="An app" /><Run x:Name="Reason" Text=" started using your muted microphone." />
         </TextBlock>
-        <TextBlock x:Name="Effect" Margin="0,8,0,20" TextWrapping="Wrap"
+        <TextBlock x:Name="UnmuteEffect" Margin="0,8,0,20" TextWrapping="Wrap"
                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                    Text="Unmuting lets all apps using this microphone hear you." />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

@@ -1,6 +1,6 @@
 # Audio Balance Lock
 
-Keep your left and right speaker levels in proportion as the volume changes. Mute the default microphone from the Windows tray or with a global shortcut. Both features use Windows notifications, so the app can wait for changes without continuously polling your devices.
+Keep your left and right speaker levels in proportion as the volume changes. Mute all connected microphones or just the Windows default input from the tray or with a global shortcut. Both features use Windows notifications, so the app can wait for changes without continuously polling your devices.
 
 [Download the latest release](https://github.com/sporens/AudioBalanceLock/releases/latest) · [Build and test](ui/README.md) · [Troubleshooting](#troubleshooting)
 
@@ -9,11 +9,8 @@ Keep your left and right speaker levels in proportion as the volume changes. Mut
 1. Download one executable for your PC. Choose **x64** for most Intel and AMD PCs, **ARM64** for Windows on Arm, or **x86** for 32-bit Windows. The standard edition includes .NET. **Compact** needs the matching .NET 10 Desktop Runtime.
 2. Run the file from a folder where you can save changes. The app stores preferences in `bal.txt` beside the executable. It opens in the notification area.
 3. Click the **speaker** to set balance. Choose an output, adjust the slider while listening, and select **Apply**. Choose **Windows default output** to follow output changes.
-4. Click the **microphone** to mute or unmute the default input. Right-click either icon for **Settings…**, **Microphone privacy settings**, or **Exit**.
-
-> **Before switching microphones**
->
-> The new default input inherits the app’s current mute state. Switching while unmuted can unmute the new microphone. Mute first if you want the new device to stay muted.
+4. Click the **microphone** to toggle mute. Right-click either icon for **Settings…**, **Microphone privacy settings**, or **Exit**.
+5. Under **Settings → Microphone**, choose **Mute all microphones** if you use different inputs for different apps. New installations have it on. Upgrades keep the previous default-only behaviour until you turn it on.
 
 | Tray menu | Settings |
 | --- | --- |
@@ -44,18 +41,23 @@ For a subtler effect, exit the app and change `windowPanStrength=75` in `bal.txt
 
 ## Control the microphone
 
-The app follows the **Windows default multimedia recording device**. An app can use another input or its own internal mute control. Those separate controls can differ from the tray state.
+**Mute all microphones** controls every active Windows recording device, including virtual inputs. For example, one shortcut can mute a USB headset in Discord and a webcam microphone in a game. An app’s own mute button may still show a different state.
+
+- **Mute** remembers which inputs were live. While muted, the app also mutes devices as Windows connects or reactivates them.
+- **Unmute** restores the connected inputs that were live and leaves previously muted inputs alone. A device that reconnects during the same mute cycle keeps its original state. If all previously live inputs are disconnected, reconnect one before unmuting.
+- The app keeps this history in memory until unmute, a scope change, or exit. If every microphone starts muted and there is no history of a live input, an explicit unmute opens only the Windows default input.
+- Turning the setting off leaves other inputs in their current state. **Default-only mode** follows the Windows default multimedia recording device. Switching while unmuted can unmute the new default. Apps using another device are outside this scope.
 
 | Tray appearance | Meaning |
 | --- | --- |
-| Hollow microphone | No active capture session on the default input |
+| Hollow microphone | No active capture session on the monitored inputs |
 | Solid red microphone | An app has an active capture session, even if muted |
-| Diagonal slash | The default input is muted |
+| Diagonal slash | All monitored inputs are confirmed muted |
 | Gray microphone | Capture status is unknown |
 
 ### How mute protection works
 
-With auto-mute off, Audio Balance Lock starts with the first available microphone’s mute state. Muting that device from Windows or another app also locks it muted. When Windows reports an outside unmute, Audio Balance Lock reapplies mute. Use the tray, the global shortcut, or **Unmute** in the prompt to release the lock.
+With auto-mute off, the app reads the current mute states at startup. If any monitored input is live, the tray shows an unslashed microphone. A new external mute on a monitored input engages the mute lock across the selected scope. When Windows reports an outside unmute, Audio Balance Lock reapplies mute. Use the tray, the global shortcut, or **Unmute** in the prompt to release the lock.
 
 **A software mute lock cannot guarantee silence.** Audio can pass in the interval between an outside unmute and the notification that lets the app restore mute. The app cannot detect capture requests that Windows blocks before a session starts.
 
@@ -63,7 +65,7 @@ With auto-mute off, Audio Balance Lock starts with the first available microphon
 | --- | --- |
 | <img src="docs/images/prompt-light.png" width="350" alt="Prompt to keep the microphone muted or unmute when recording starts"> | <img src="docs/images/prompt-dark.png" width="350" alt="Prompt after mute protection restores the muted state"> |
 
-The prompt appears above other windows. **Keep muted**, **Esc**, or closing it leaves the microphone muted. **Unmute** applies to all apps using that input. When available, the names describe active recording sessions. They may identify a browser or a helper process and do not establish which app attempted to unmute. Repeated attempts less than 15 seconds apart share one prompt.
+The prompt appears above other windows. **Keep muted**, **Esc**, or closing it leaves the microphone muted. **Unmute** can let several apps hear you through different inputs. When available, the names describe active recording sessions. They may identify a browser or a helper process and do not establish which app attempted to unmute. Repeated attempts less than 15 seconds apart share one prompt.
 
 ### Microphone settings
 
@@ -71,12 +73,16 @@ Right-click a tray icon and choose **Settings… → Microphone**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Auto-mute on startup and idle | Off | Mutes immediately when enabled, at startup, and when the last recording session ends. This can interrupt an active call. If no input is available, the first available default input is muted. Turning this off leaves the current state unchanged. |
+| Mute all microphones | On for new installations | Control all active recording devices. Turn off for the Windows default microphone only. |
+| Auto-mute on startup and idle | Off | Mutes immediately when enabled, at startup, and when the last recording session across monitored inputs ends. This can interrupt an active call. If no input is available, mute takes effect when an input becomes available. Turning this off leaves the current state unchanged. |
 | Show unmute prompts | On | Asks when recording starts on a muted input or an external unmute is reversed. Turning it off also dismisses an open prompt. Mute protection stays active. |
 | Global mute shortcut | Off | Choose **Set…**, select a combination such as **Ctrl+Alt+M**, and choose **Save**. It works while another app has focus. Use **Change… → Turn off** to remove it. |
+| Red outline during muted recording | Off | Draw a thin, click-through red border on each display only while an app is using a monitored input and all monitored inputs are muted. It disappears on unmute or when capture ends. |
 | Red mic overlay (experimental) | Off | Places the clickable red microphone over a matching Windows 11 privacy indicator during capture. |
 
-The overlay uses Explorer’s accessibility information on English Windows taskbars. It temporarily hides the separate microphone icon while it covers a matching indicator. The speaker stays visible if selected. If the match is ambiguous, missing, or shared with camera or location activity, the app keeps its normal tray icons. Windows controls its own privacy indicator, so both icons may appear.
+**Gaming with the red outline.** Choose windowed or borderless fullscreen for the best chance of seeing the outline. [Exclusive fullscreen](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/) can hide desktop windows, including this border. The app draws the outline without hooking into the game. A missing border does not tell you whether the microphone is live.
+
+The experimental red mic overlay uses Explorer’s accessibility information on English Windows taskbars. It temporarily hides the separate microphone icon while it covers a matching indicator. The speaker stays visible if selected. If the match is ambiguous, missing, or shared with camera or location activity, the app keeps its normal tray icons. Windows controls its own privacy indicator, so both icons may appear.
 
 ## Tray and keyboard controls
 
@@ -99,7 +105,7 @@ Switches and icon choices save immediately. The shortcut editor has its own **Sa
 | --- | --- |
 | I cannot find the app | Open the taskbar overflow and drag an icon onto the taskbar. Running the executable again opens the existing instance’s menu. |
 | The shortcut is unavailable | Another app or Windows may own the combination. Pick another one. If a change fails, the previous working shortcut stays registered. |
-| Mute is unavailable or the icon is gray | Check the default recording device in Windows Sound settings. After a monitoring error, restart the app and verify mute directly in Windows. |
+| Mute is unavailable or the icon is gray | Check the monitored recording devices in Windows Sound settings. After a monitoring error, restart the app and verify mute directly in Windows. |
 | Settings do not save | Exit and move the executable and `bal.txt` together to a writable folder. Check that another program has not locked the file. |
 | Rear controls are missing | The output must report a supported rear speaker pair. A stereo device shows one slider. |
 | Update and restart fails | Note the step in the error. Close other copies, verify the folder is writable, and retry. If needed, exit the app and replace the executable manually with the matching [release download](https://github.com/sporens/AudioBalanceLock/releases/latest). Keep `bal.txt` and the same executable name. |

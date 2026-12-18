@@ -42,6 +42,7 @@ From the repository root on x64 Windows, run the same checks as the x64 GitHub A
 .\tests\run.ps1 -ToolchainDirectory $toolchain
 ```
 
+- The native microphone tests use simulated inputs to check mixed mute states, hot-plugging, reconnects, external unmute attempts, failed writes and unknown status. The builds also check the outline visibility rules.
 - The native settings test uses a temporary directory. It exercises legacy files, missing and malformed options, round trips, and a failed save while the file is locked.
 - The WPF test project links the application views and substitutes sample devices and preferences. It opens the views off-screen in light and dark mode. It checks tray commands, setting changes, shortcut conflicts, stereo and rear controls, and the two prompt messages.
 - Offline updater checks cover version and edition matching, SHA-256 comparison, Windows file sharing during launch verification, and replacement after a temporary lock. They do not install a release or contact GitHub.
@@ -49,7 +50,7 @@ From the repository root on x64 Windows, run the same checks as the x64 GitHub A
 
 ### Refresh screenshots
 
-Run the following from the repository root on Windows. Use a desktop with enough vertical space to show the entire Settings dialog. The output replaces the eight README images.
+Download the **Windows-screenshots** artifact from the x64 job or run the following from the repository root on Windows. Use a desktop with enough vertical space to show the entire Settings dialog. The output replaces the eight README images.
 
 ```powershell
 dotnet run --project tests/Views -c Release -- docs/images
@@ -67,6 +68,11 @@ The renderer saves the WPF client area at twice its logical size. Sample data ke
 
 ### Microphone checks on Windows
 
+- Use a fresh folder to check **Mute all microphones** starts enabled. Upgrade a previous configuration and confirm the switch stays off. Toggle and restart in both modes.
+- With all inputs selected, mute one input before launching. Mute the group, connect a live headset and reconnect it. Confirm all inputs are muted in Windows. Unmute and verify the independently muted input stays muted. Try an external unmute while locked.
+- Record from two devices at once. With auto-mute enabled, stopping only one session should leave the other live. Stop the second to engage mute.
+- Enable **Red outline during muted recording**. Verify every display has a click-through border during active muted capture. Check that idle, unmute, unknown status and disabling the setting each remove the outline. Change the monitor layout during capture.
+- Turn off **Mute all microphones** before testing default device changes.
 - Start with auto-mute off and check both initial mute states. Switch between two default inputs in each state. Verify the new endpoint inherits the state. Verify a delayed unmute request for a previous input cannot unmute a newly connected device.
 - Mute the default recording device in Windows. Try to unmute externally and check that the app reapplies mute. Repeated attempts should not flood the desktop. Check the actual device state in Windows, including when a physical switch is engaged.
 - Start capture while muted. Check that **Keep muted** is the default, **Unmute** only applies to the same capture, and disconnecting the device dismisses the prompt. Disable prompts while one is open and confirm protection continues.

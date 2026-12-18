@@ -19,7 +19,7 @@ public partial class MicPrompt : Window
         if (NativeTray.GetTrayOptions().HasFlag(TrayOptions.AllMicrophones))
         {
             Question.Text = "Unmute microphones?";
-            Effect.Text = "This can let apps hear you through more than one microphone.";
+            UnmuteEffect.Text = "This can let apps hear you through more than one microphone.";
         }
         const uint unmuteAttempt = 0x80000000; // AudioMonitor::UnmuteAttempt
         bool attempted = (token & unmuteAttempt) != 0;
