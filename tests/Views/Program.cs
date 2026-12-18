@@ -29,7 +29,6 @@ internal static partial class Program
 #pragma warning restore WPF0001
                     NativeTray.Muted = NativeTray.Rear = dark;
                     var settings = new SettingsWindow(0, () => { });
-                    if (args.Length == 1) settings.MaxHeight = 1200;
                     var menu = new TrayMenuWindow(0, 0, 0, () => { }, () => { });
                     var balance = new BalanceWindow(0);
                     var prompt = new MicPrompt(dark ? 0x80000001u : 1u, () => { });
@@ -93,6 +92,14 @@ internal static partial class Program
     {
         // Capture only WPF's client area, excluding native frames and desktop content.
         var root = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
+        if (window is SettingsWindow)
+        {
+            // The runner's desktop can be shorter than the settings content.
+            // Lay out the client visual independently of the HWND height limit.
+            var width = root.RenderSize.Width;
+            root.Measure(new Size(width, double.PositiveInfinity));
+            root.Arrange(new Rect(0, 0, width, root.DesiredSize.Height));
+        }
         var size = root.RenderSize;
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(size.Width * 2),
             (int)Math.Ceiling(size.Height * 2), 192, 192, PixelFormats.Pbgra32);
