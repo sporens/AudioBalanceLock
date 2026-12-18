@@ -589,6 +589,7 @@ enum class TrayCommand : UINT {
     ToggleMicMute = 9,
     ToggleMicRing = 10,
     ToggleAutoMute = 11,
+    ToggleMicIcon = 12,
 };
 
 constexpr UINT kShowIconOption = 1;
@@ -597,6 +598,7 @@ constexpr UINT kStartupOption = 4;
 constexpr UINT kPanWindowsOption = 8;
 constexpr UINT kMicRingOption = 16;
 constexpr UINT kAutoMuteOption = 32;
+constexpr UINT kShowMicIconOption = 64;
 
 // Pin every value so a reordering here fails the build instead of the app.
 static_assert(static_cast<int>(CommitResult::Success) == 0);
@@ -616,6 +618,8 @@ static_assert(kStartupOption == 4);
 static_assert(kPanWindowsOption == 8);
 static_assert(kMicRingOption == 16);
 static_assert(kAutoMuteOption == 32);
+static_assert(kShowMicIconOption == 64);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleMicIcon) == 12);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleAutoMute) == 11);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleMicRing) == 10);
 
@@ -785,7 +789,8 @@ BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.showIcon ? kShowIconOption : 0u) | (tray.notifyOnRestore ? kNotifyOption : 0u)
         | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u)
-        | (tray.micRing ? kMicRingOption : 0u) | (tray.autoMute ? kAutoMuteOption : 0u);
+        | (tray.micRing ? kMicRingOption : 0u) | (tray.autoMute ? kAutoMuteOption : 0u)
+        | (tray.showMicIcon ? kShowMicIconOption : 0u);
 }
 
 BALANCE_EXPORT int GetMicMute() {
@@ -804,6 +809,22 @@ HICON CreateMicIcon(int state, Capture capture) {
                                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
 }
 
+bool SetMicIconVisible(bool visible) {
+    if (visible == g_micAdded) return true;
+    if (!visible) {
+        if (!Shell_NotifyIconW(NIM_DELETE, &g_micIcon)) return false;
+        g_micAdded = false;
+        return true;
+    }
+    if (!g_micIcon.hIcon) return false;
+    g_micAdded = Shell_NotifyIconW(NIM_ADD, &g_micIcon) != FALSE;
+    if (g_micAdded) {
+        g_micIcon.uVersion = NOTIFYICON_VERSION_4;
+        g_micUsesVersion4 = Shell_NotifyIconW(NIM_SETVERSION, &g_micIcon) != FALSE;
+    }
+    return g_micAdded;
+}
+
 void RefreshMicIcon(Capture capture, int state) {
     if (state != g_micState || capture != g_capture || !g_micIcon.hIcon) {
         const HICON image = CreateMicIcon(state, capture);
@@ -817,13 +838,11 @@ void RefreshMicIcon(Capture capture, int state) {
         tip += state < 0 ? L" - mute unavailable" : state ? L" - muted" : L" - unmuted";
         lstrcpyW(g_micIcon.szTip, tip.c_str());
     } else if (g_micAdded) return;
-    if (g_micDecorated && capture == Capture::Active && state >= 0) return;
+    // The overlay uses the cached icon even when the standalone icon is hidden.
+    if (!g_settings.tray.showMicIcon || (g_micDecorated && capture == Capture::Active && state >= 0)) return;
     if (g_micAdded && Shell_NotifyIconW(NIM_MODIFY, &g_micIcon)) return;
-    g_micAdded = Shell_NotifyIconW(NIM_ADD, &g_micIcon) != FALSE;
-    if (g_micAdded) {
-        g_micIcon.uVersion = NOTIFYICON_VERSION_4;
-        g_micUsesVersion4 = Shell_NotifyIconW(NIM_SETVERSION, &g_micIcon) != FALSE;
-    }
+    g_micAdded = false;
+    SetMicIconVisible(true);
 }
 
 BALANCE_EXPORT UINT PendingMicPrompt() {
@@ -849,11 +868,7 @@ BALANCE_EXPORT int ActiveMicMute() {
 // Only the app's own icon is removed. Explorer retains its privacy button.
 BALANCE_EXPORT void SetMicDecorated(BOOL decorated) {
     g_micDecorated = decorated && ActiveMicMute() >= 0;
-    if (g_micDecorated && g_micAdded) {
-        if (Shell_NotifyIconW(NIM_DELETE, &g_micIcon)) g_micAdded = false;
-    } else if (!g_micDecorated && !g_micAdded) {
-        RefreshMicIcon(g_capture, g_micState);
-    }
+    SetMicIconVisible(g_settings.tray.showMicIcon && !g_micDecorated);
 }
 
 BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y) {
@@ -923,6 +938,19 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         else
             MessageBoxW(hwnd, L"Could not save the auto-mute setting. Check write access to the app folder.",
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        break;
+    }
+    case TrayCommand::ToggleMicIcon: {
+        auto preferences = g_settings.tray;
+        preferences.showMicIcon = !preferences.showMicIcon;
+        if (!SetMicIconVisible(preferences.showMicIcon && !g_micDecorated)) {
+            MessageBoxW(hwnd, L"Windows could not update the microphone tray icon.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        } else if (!SaveTrayPreferences(preferences)) {
+            SetMicIconVisible(g_settings.tray.showMicIcon && !g_micDecorated);
+            MessageBoxW(hwnd, L"Could not save the microphone icon setting. Check write access to the app folder.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        }
         break;
     }
     case TrayCommand::ToggleMicRing: {

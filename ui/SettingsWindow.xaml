@@ -84,6 +84,9 @@
                 <TextBlock Style="{StaticResource Heading}" Text="Microphone" />
                 <Border Style="{StaticResource Group}">
                     <StackPanel>
+                        <CheckBox x:Name="ShowMicIcon" Content="Show microphone tray icon"
+                                  Tag="The red mic overlay can still appear when this icon is hidden." />
+                        <Separator />
                         <CheckBox x:Name="AutoMute" Content="Auto-mute on startup and idle"
                                   Tag="Mute now, at startup, and when the last app stops using the microphone." />
                         <Separator />

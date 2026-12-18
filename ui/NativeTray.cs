@@ -20,7 +20,8 @@ internal enum TrayOptions : uint
     Startup = 4,
     PanWindows = 8,
     MicRing = 16,
-    AutoMute = 32
+    AutoMute = 32,
+    ShowMicIcon = 64
 }
 
 internal enum TrayCommand : uint
@@ -34,7 +35,8 @@ internal enum TrayCommand : uint
     ToggleWindowBalance = 8,
     ToggleMicMute = 9,
     ToggleMicRing = 10,
-    ToggleAutoMute = 11
+    ToggleAutoMute = 11,
+    ToggleMicIcon = 12
 }
 
 internal static class NativeTray

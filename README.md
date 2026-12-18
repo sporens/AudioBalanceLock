@@ -37,7 +37,7 @@ The screenshots show sample balance settings. Rear balance and fade appear only 
 3. Select an output device with at least two channels. Move the slider to preview the balance, then click **Apply** to save it. **Cancel** restores the balance from before the preview at the current master volume.
 4. Leave the app running to keep the balance locked. To launch it when you sign in, enable **Settings… → Application → Start at sign-in**.
 
-The microphone icon stays in the Windows notification area while Audio Balance Lock runs. If Windows puts it in overflow, drag it onto the taskbar near the speaker. Windows controls the exact position.
+The microphone tray icon is on by default. To hide it, turn off **Settings… → Microphone → Show microphone tray icon**. The red mic overlay works independently. With both options off, Windows can still show its own microphone privacy indicator. If you hide both tray icons, launch Audio Balance Lock again to open its menu. If Windows puts it in overflow, drag it onto the taskbar near the speaker. Windows controls the exact position.
 
 Click the microphone icon to mute or unmute the default Windows recording device. A solid red microphone means an app has an active capture session. A hollow microphone means idle. A solid gray microphone means activity is unknown. A white slash with a dark outline means muted. The app listens for Windows notifications about mute, capture sessions, and default microphone changes. It cannot detect requests denied before capture starts or capture on a different input. Right-click either icon to open the same menu. The first command reads **Mute microphone** or **Unmute microphone** depending on the current state. The command is disabled when the default microphone is unavailable.
 
@@ -49,7 +49,7 @@ When an app starts capturing audio on a muted, previously idle default microphon
 
 **Experimental Windows 11 mode** — Right-click either tray icon and choose **Settings… → Microphone → Red mic overlay (experimental)**. Your existing setting carries over. During capture, Audio Balance Lock displays its solid red microphone over the matching Windows indicator and withdraws its separate microphone icon. A slash indicates mute. Click the red icon to toggle mute. Right-click it for the full app menu. Choose **Microphone privacy settings** from the tray menu to go directly to the Windows microphone permissions page. The surrounding Windows button remains accessible.
 
-This option is off by default. It uses Explorer’s accessibility information on English Windows taskbars. If the match is missing or ambiguous, or the button reports location or camera use, the separate icon remains available. Windows can still show both icons. Turning the overlay off restores the original Windows appearance.
+This option is off by default. It uses Explorer’s accessibility information on English Windows taskbars. If the match is missing or ambiguous, or the button reports location or camera use, the separate icon remains available if enabled. Windows can still show both icons. Turning the overlay off restores the original Windows appearance.
 
 In **Settings… → Application**, use **Show balance tray icon** to hide or restore the balance icon. Choose **Restore balance** from the tray menu to reapply the saved ratio manually. In **Settings… → Audio balance**, you can toggle **Notify when balance is restored**. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
 

@@ -13,6 +13,7 @@ public partial class SettingsWindow : Window
         MaxHeight = SystemParameters.WorkArea.Height;
         var settings = new (CheckBox Control, TrayOptions Flag, TrayCommand Command)[]
         {
+            (ShowMicIcon, TrayOptions.ShowMicIcon, TrayCommand.ToggleMicIcon),
             (AutoMute, TrayOptions.AutoMute, TrayCommand.ToggleAutoMute),
             (MicOverlay, TrayOptions.MicRing, TrayCommand.ToggleMicRing),
             (PanWindows, TrayOptions.PanWindows, TrayCommand.ToggleWindowBalance),
@@ -51,7 +52,7 @@ public partial class SettingsWindow : Window
             control.Checked += Changed;
             control.Unchecked += Changed;
         }
-        Loaded += (_, _) => AutoMute.Focus();
+        Loaded += (_, _) => ShowMicIcon.Focus();
         Activated += (_, _) => Refresh();
         Refresh();
     }
