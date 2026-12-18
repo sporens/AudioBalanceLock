@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -22,19 +23,25 @@ public partial class TrayMenuWindow : Window
         this.y = y;
         InitializeComponent();
         var options = NativeTray.GetTrayOptions();
-        Commands.ItemsSource = new[]
+        var micMute = NativeTray.GetMicMute();
+        var entries = new List<MenuEntry>
         {
             Command(TrayCommand.Restore, "Restore balance", "\uE72C"),
             Command(TrayCommand.Configure, "Set balance…", "\uE713"),
-            Setting(TrayCommand.ToggleIcon, "Show tray icon", options.HasFlag(TrayOptions.ShowIcon), true),
+            Setting(TrayCommand.ToggleIcon, "Show balance tray icon", options.HasFlag(TrayOptions.ShowIcon), true),
             Setting(TrayCommand.ToggleNotifications, "Notify when balance is restored",
                 options.HasFlag(TrayOptions.Notify)),
             Setting(TrayCommand.ToggleStartup, "Start at sign-in", options.HasFlag(TrayOptions.Startup)),
             Setting(TrayCommand.ToggleWindowBalance, "Balance audio by window position",
-                options.HasFlag(TrayOptions.PanWindows)),
-            new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true),
-            Command(TrayCommand.Exit, "Exit", "\uE8BB")
+                options.HasFlag(TrayOptions.PanWindows))
         };
+        if (micMute != -1)
+            entries.Add(Setting(TrayCommand.ToggleMicMute, "Mute microphone", micMute != 0));
+        else
+            entries.Add(new MenuEntry(() => { }, "Microphone unavailable", "", Available: false));
+        entries.Add(new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true));
+        entries.Add(Command(TrayCommand.Exit, "Exit", "\uE8BB"));
+        Commands.ItemsSource = entries;
     }
 
     private MenuEntry Setting(TrayCommand command, string label, bool enabled, bool startsGroup = false)
@@ -99,7 +106,7 @@ public partial class TrayMenuWindow : Window
     }
 
     private sealed record MenuEntry(Action Invoke, string Label, string Icon,
-        bool StartsGroup = false, bool? Enabled = null)
+        bool StartsGroup = false, bool? Enabled = null, bool Available = true)
     {
         public string AccessibleName => Enabled switch
         {

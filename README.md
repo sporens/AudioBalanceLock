@@ -33,11 +33,15 @@ The screenshots show sample balance settings. Rear balance and fade appear only 
 ## Use Audio Balance Lock
 
 1. Run `AudioBalanceLock.exe` from a folder you can write to.
-2. Click the tray icon, or right-click it and choose **Set Balance...**.
+2. Click the balance tray icon, or right-click it and choose **Set Balance...**.
 3. Select an output device with at least two channels. Move the slider to preview the balance, then click **Apply** to save it. **Cancel** restores the balance from before the preview at the current master volume.
 4. Leave the app running to keep the balance locked. To launch it when you sign in, enable **Start at sign-in** in the tray menu.
 
-Right-click the tray icon to open the menu. Choose **Restore balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored** or hide the tray icon. If you hide it, run the executable again to open the menu. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
+The microphone icon stays in the Windows notification area while Audio Balance Lock runs. If Windows puts it in overflow, drag it onto the taskbar near the speaker. Windows controls the exact position.
+
+Click the microphone icon to mute or unmute the default Windows recording device. Green means unmuted, red with a slash means muted, and gray means unavailable. Changes made elsewhere can take up to three seconds to appear. Right-click either icon to open the same menu. A check next to **Mute microphone** means mute is on. The command is disabled when the default microphone is unavailable.
+
+Use **Show balance tray icon** to hide or restore the balance icon. Choose **Restore balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored**. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
 
 The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the app follows changes to the default output.
 

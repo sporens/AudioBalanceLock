@@ -34,6 +34,7 @@ int g_lockedRearChannel = -1;
 IAudioEndpointVolume* g_endpointVolume = nullptr;
 IMMDevice* g_currentDevice = nullptr;
 ComPtr<IMMDeviceEnumerator> g_deviceEnumerator;
+constexpr UINT kMicMessage = WM_APP + 4;
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRestoreMessage = WM_APP + 2;
 constexpr UINT kOpenMenuMessage = WM_APP + 3;
@@ -42,6 +43,11 @@ constexpr wchar_t kStartupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion
 constexpr wchar_t kStartupEntry[] = L"AudioBalanceLock";
 constexpr UINT_PTR kAudioTimer = 2;
 NOTIFYICONDATAW g_trayIcon{};
+NOTIFYICONDATAW g_micIcon{};
+bool g_micAdded = false;
+bool g_micUsesVersion4 = false;
+bool g_menuFromMic = false;
+int g_micState = -1;
 UINT g_taskbarCreated = 0;
 bool g_iconAdded = false;
 bool g_trayUsesVersion4 = false;
@@ -272,6 +278,24 @@ ComPtr<IAudioEndpointVolume> OpenEndpointVolume(IMMDevice& device) {
     if (FAILED(device.Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
                                reinterpret_cast<void**>(&volume)))) return {};
     return ComPtr<IAudioEndpointVolume>(volume);
+}
+
+ComPtr<IAudioEndpointVolume> FindMicVolume() {
+    auto* devices = DeviceEnumerator();
+    if (!devices) return {};
+
+    IMMDevice* device = nullptr;
+    // eMultimedia is the default microphone used by the Windows Sound settings.
+    const HRESULT found = devices->GetDefaultAudioEndpoint(eCapture, eMultimedia, &device);
+    if (FAILED(found)) {
+        // Missing devices are routine. Reopen the enumerator on the next lookup after other errors.
+        if (found != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) g_deviceEnumerator.reset();
+        return {};
+    }
+    ComPtr<IMMDevice> endpoint(device);
+    DWORD state = 0;
+    if (FAILED(endpoint->GetState(&state)) || state != DEVICE_STATE_ACTIVE) return {};
+    return OpenEndpointVolume(*endpoint);
 }
 
 VolumeCallback* RegisterVolumeCallback(HWND hwnd, IAudioEndpointVolume* volume) {
@@ -554,6 +578,7 @@ enum class TrayCommand : UINT {
     ToggleNotifications = 6,
     ToggleStartup = 7,
     ToggleWindowBalance = 8,
+    ToggleMicMute = 9,
 };
 
 constexpr UINT kShowIconOption = 1;
@@ -572,6 +597,7 @@ static_assert(static_cast<unsigned>(TrayCommand::ToggleIcon) == 5);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleNotifications) == 6);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleStartup) == 7);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleWindowBalance) == 8);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleMicMute) == 9);
 static_assert(kShowIconOption == 1);
 static_assert(kNotifyOption == 2);
 static_assert(kStartupOption == 4);
@@ -687,18 +713,17 @@ BALANCE_EXPORT BOOL ConfirmAction(HWND owner, const wchar_t* instruction, const 
                        MB_DEFBUTTON2) == IDYES;
 }
 
-bool GetTrayIconBounds(RECT& bounds) {
-    if (!g_iconAdded) return false;
+bool GetTrayIconBounds(RECT& bounds, const NOTIFYICONDATAW& tray) {
     NOTIFYICONIDENTIFIER icon{};
     icon.cbSize = sizeof(icon);
-    icon.hWnd = g_trayIcon.hWnd;
-    icon.uID = g_trayIcon.uID;
+    icon.hWnd = tray.hWnd;
+    icon.uID = tray.uID;
     return SUCCEEDED(Shell_NotifyIconGetRect(&icon, &bounds));
 }
 
 BALANCE_EXPORT BOOL IsBalanceTrayIconPoint(LONG x, LONG y) {
     RECT bounds{};
-    return GetTrayIconBounds(bounds) && PtInRect(&bounds, {x, y});
+    return g_iconAdded && GetTrayIconBounds(bounds, g_trayIcon) && PtInRect(&bounds, {x, y});
 }
 BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
     RECT bounds{};
@@ -709,7 +734,8 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
 }
 
 BALANCE_EXPORT void FocusTrayIcon() {
-    if (g_iconAdded) Shell_NotifyIconW(NIM_SETFOCUS, &g_trayIcon);
+    if (g_micAdded && (g_menuFromMic || !g_iconAdded)) Shell_NotifyIconW(NIM_SETFOCUS, &g_micIcon);
+    else if (g_iconAdded) Shell_NotifyIconW(NIM_SETFOCUS, &g_trayIcon);
 }
 
 void ShowBalanceWindow(HWND owner, POINT anchor) {
@@ -739,38 +765,59 @@ void ShowTrayMenu(HWND hwnd) {
     if (GetCursorPos(&position)) g_showTrayPopup(hwnd, position.x, position.y);
 }
 
-void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam) {
-    const UINT event = g_trayUsesVersion4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
-    if (g_trayUsesVersion4 && HIWORD(lParam) != g_trayIcon.uID) return;
-
-    POINT anchor{};
-    switch (event) {
-    case WM_CONTEXTMENU: {
-        // Keyboard users may have parked their pointer elsewhere. Anchor to the icon itself.
-        RECT bounds{};
-        if (GetTrayIconBounds(bounds))
-            g_showTrayPopup(hwnd, bounds.right, bounds.top);
-        else
-            ShowTrayMenu(hwnd);
-        break;
-    }
-    case NIN_SELECT:
-    case NIN_KEYSELECT:
-        if (g_trayUsesVersion4) ShowBalanceWindow(hwnd, {GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)});
-        break;
-    case WM_RBUTTONUP:
-        if (!g_trayUsesVersion4) ShowTrayMenu(hwnd);
-        break;
-    case WM_LBUTTONUP:
-        if (!g_trayUsesVersion4 && GetCursorPos(&anchor)) ShowBalanceWindow(hwnd, anchor);
-        break;
-    }
-}
-
 BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.showIcon ? kShowIconOption : 0u) | (tray.notifyOnRestore ? kNotifyOption : 0u)
         | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u);
+}
+
+BALANCE_EXPORT int GetMicMute() {
+    const auto volume = FindMicVolume();
+    BOOL mute = FALSE;
+    if (!volume || FAILED(volume->GetMute(&mute))) return -1;
+    return mute ? 1 : 0;
+}
+
+// Draw a white microphone on a colored disc, with a slash when muted.
+HICON CreateMicIcon(int state) {
+    DWORD pixels[16 * 16]{};
+    WORD mask[16]{};
+    const DWORD background = state < 0 ? 0xff62666b : state ? 0xffc42b36 : 0xff007765;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            const int dx = 2 * x - 15, dy = 2 * y - 15;
+            if (dx * dx + dy * dy > 256) continue;
+            const int d = std::abs(dx);
+            bool white = (d <= 3 && y >= 3 && y <= 8)
+                      || (d == 7 && y >= 6 && y <= 9)
+                      || (d == 5 && y == 10) || (d <= 3 && y == 11)
+                      || (d == 1 && y == 12) || (d <= 5 && y == 13);
+            if (state == 1 && std::abs(x - y) <= 2) white = x == y || x == y + 1;
+            pixels[y * 16 + x] = white ? 0xffffffff : background;
+        }
+    }
+    return CreateIcon(nullptr, 16, 16, 1, 32, reinterpret_cast<BYTE*>(mask),
+                      reinterpret_cast<BYTE*>(pixels));
+}
+
+void RefreshMicIcon() {
+    const int state = GetMicMute();
+    if (g_micAdded && state == g_micState) return;
+    if (state != g_micState || !g_micIcon.hIcon) {
+        const HICON image = CreateMicIcon(state);
+        if (!image) return;
+        if (g_micIcon.hIcon) DestroyIcon(g_micIcon.hIcon);
+        g_micIcon.hIcon = image;
+        g_micState = state;
+        lstrcpyW(g_micIcon.szTip, state < 0 ? L"Default microphone unavailable"
+            : state ? L"Microphone muted - click to unmute" : L"Microphone on - click to mute");
+    }
+    if (g_micAdded && Shell_NotifyIconW(NIM_MODIFY, &g_micIcon)) return;
+    g_micAdded = Shell_NotifyIconW(NIM_ADD, &g_micIcon) != FALSE;
+    if (g_micAdded) {
+        g_micIcon.uVersion = NOTIFYICON_VERSION_4;
+        g_micUsesVersion4 = Shell_NotifyIconW(NIM_SETVERSION, &g_micIcon) != FALSE;
+    }
 }
 
 BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y) {
@@ -834,7 +881,48 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             WindowBalance::Stop();
         break;
     }
+    case TrayCommand::ToggleMicMute: {
+        const auto volume = FindMicVolume();
+        BOOL mute = FALSE;
+        if (!volume || FAILED(volume->GetMute(&mute))) {
+            MessageBoxW(hwnd, L"The default microphone is unavailable or could not be updated.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            break;
+        }
+        if (FAILED(volume->SetMute(!mute, nullptr))) {
+            MessageBoxW(hwnd, L"Windows could not change the microphone mute state.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        }
+        RefreshMicIcon();
+        break;
     }
+    }
+}
+
+void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
+    const auto& tray = mic ? g_micIcon : g_trayIcon;
+    const bool version4 = mic ? g_micUsesVersion4 : g_trayUsesVersion4;
+    const UINT event = version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
+    if (version4 && HIWORD(lParam) != tray.uID) return;
+
+    const bool select = version4 ? (event == NIN_SELECT || event == NIN_KEYSELECT)
+                                 : event == WM_LBUTTONUP;
+    if (select) {
+        if (mic) {
+            ExecuteTrayCommand(hwnd, static_cast<UINT>(TrayCommand::ToggleMicMute), 0, 0);
+        } else {
+            POINT anchor{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)};
+            if (version4 || GetCursorPos(&anchor)) ShowBalanceWindow(hwnd, anchor);
+        }
+        return;
+    }
+    if (event != (version4 ? WM_CONTEXTMENU : WM_RBUTTONUP)) return;
+    g_menuFromMic = mic;
+    RECT bounds{};
+    if (GetTrayIconBounds(bounds, tray))
+        g_showTrayPopup(hwnd, bounds.right, bounds.top);
+    else
+        ShowTrayMenu(hwnd);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -842,8 +930,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         ShowTrayMenu(hwnd);
         return 0;
     }
-    if (msg == kTrayMessage) {
-        HandleTrayIconEvent(hwnd, wParam, lParam);
+    if (msg == kTrayMessage || msg == kMicMessage) {
+        HandleTrayIconEvent(hwnd, wParam, lParam, msg == kMicMessage);
         return 0;
     }
     if (msg == kRestoreMessage) {
@@ -868,10 +956,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_TIMER && wParam == kAudioTimer) {
         RefreshAudioEndpoint(hwnd);
+        RefreshMicIcon();
         return 0;
     }
     if (g_taskbarCreated && msg == g_taskbarCreated) {
         g_iconAdded = false;
+        g_micAdded = false;
+        RefreshMicIcon();
         if (g_settings.tray.showIcon) SetTrayIconVisible(true);
         return 0;
     }
@@ -949,6 +1040,12 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     }
     g_trayIcon.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
     lstrcpyW(g_trayIcon.szTip, L"Audio Balance Lock");
+    g_micIcon.cbSize = sizeof(g_micIcon);
+    g_micIcon.hWnd = hwnd;
+    g_micIcon.uID = 2;
+    g_micIcon.uFlags = g_trayIcon.uFlags;
+    g_micIcon.uCallbackMessage = kMicMessage;
+    RefreshMicIcon();
     const bool iconVisible = g_settings.tray.showIcon && SetTrayIconVisible(true);
     if (!iconVisible && !startedWithWindows) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);
@@ -956,6 +1053,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
 
     runApp();
     EndBalanceEdit();
+    if (g_micAdded) Shell_NotifyIconW(NIM_DELETE, &g_micIcon);
+    if (g_micIcon.hIcon) DestroyIcon(g_micIcon.hIcon);
     SetTrayIconVisible(false);
     KillTimer(hwnd, kAudioTimer);
     WindowBalance::Stop();

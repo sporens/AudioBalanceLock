@@ -29,7 +29,8 @@ internal enum TrayCommand : uint
     ToggleIcon = 5,
     ToggleNotifications = 6,
     ToggleStartup = 7,
-    ToggleWindowBalance = 8
+    ToggleWindowBalance = 8,
+    ToggleMicMute = 9
 }
 
 internal static class NativeTray
@@ -56,6 +57,10 @@ internal static class NativeTray
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern TrayOptions GetTrayOptions();
+
+    // Returns -1 when there is no active default microphone, otherwise 0 (unmuted) or 1 (muted).
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int GetMicMute();
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void ExecuteTrayCommand(nint owner, TrayCommand command, int x, int y);
