@@ -16,6 +16,13 @@ public partial class MicPrompt : Window
     {
         this.accept = accept;
         InitializeComponent();
+        const uint unmuteAttempt = 0x80000000; // AudioMonitor::UnmuteAttempt
+        bool attempted = (token & unmuteAttempt) != 0;
+        if (attempted)
+        {
+            Attempt.Text = "Audio Balance Lock restored mute after an external unmute attempt.";
+            AppNames.Text = Reason.Text = "";
+        }
         Loaded += async (_, _) =>
         {
             var ids = new uint[3];
@@ -23,7 +30,10 @@ public partial class MicPrompt : Window
             if (count == 0) return;
             var names = await Task.Run(() => DescribeApps(ids, count));
             if (!IsVisible || NativeTray.PendingMicPrompt() != token) return;
+            // Active sessions identify listeners, not the source of a mute change.
+            if (attempted) Attempt.Text += " Microphone in use by ";
             AppNames.Text = names;
+            if (attempted) Reason.Text = ".";
             LiveRegion.Announce(Request);
         };
     }

@@ -29,6 +29,7 @@ class Listener final : public IMMNotificationClient, public IAudioEndpointVolume
 public:
     std::atomic<int> lastMute{-1};
     std::atomic<bool> externalMute{false};
+    std::atomic<bool> externalUnmute{false};
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE reconnect = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE refresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -83,6 +84,7 @@ public:
             if (previous != muted && !IsEqualGUID(data->guidEventContext, muteContext)) {
                 // Keep a mute even if a second notification arrives before the worker wakes.
                 if (muted && previous == 0) externalMute = true;
+                if (!muted && previous == 1) externalUnmute = true;
                 SetEvent(refresh);
             }
         }
@@ -165,6 +167,19 @@ static_assert([] {
     startup.Observe(0, false, false, false);
     return rapid.NeedsWrite(0) && idle.NeedsWrite(0) && startup.NeedsWrite(0);
 }());
+
+// Reserve the high bit of the prompt token for the reason (see MicPrompt).
+constexpr UINT UnmuteAttempt = 0x80000000u;
+constexpr ULONGLONG RetryQuietMs = 15000;
+
+constexpr bool AskAfterAttempt(ULONGLONG now, ULONGLONG last, int mute, bool idleMute) {
+    return mute == 1 && !idleMute && (!last || now - last >= RetryQuietMs);
+}
+
+static_assert(AskAfterAttempt(500, 0, 1, false));
+static_assert(!AskAfterAttempt(510, 500, 1, false));
+static_assert(!AskAfterAttempt(20000, 500, 0, false));
+static_assert(AskAfterAttempt(20000, 500, 1, false));
 
 constexpr bool ShouldAsk(Capture previous, Capture current, int mute) {
     return previous == Capture::Idle && current == Capture::Active && mute == 1;
@@ -308,12 +323,14 @@ void Watch(HWND window, Listener& events) {
     int previousMute = -1;
     Capture previousCapture = Capture::Unknown;
     UINT sequence = 0;
+    ULONGLONG lastAttempt = 0;
     MasterMute master{autoMute.load() ? 1 : -1};
     std::wstring lastInput;
     bool warnedSubscription = false;
     int failedTarget = -1;
     DWORD wake = DevicesChanged;
     while (wake != StopWorker && wake != WAIT_FAILED) {
+        const UINT oldPrompt = pendingPrompt.load();
         if (wake == DevicesChanged || wake == MicLost) {
             // A newly bound endpoint starts with a fresh baseline, never an idle edge.
             pendingPrompt = 0;
@@ -341,8 +358,13 @@ void Watch(HWND window, Listener& events) {
             if (mute >= 0 && lastInput != mic->inputId) lastInput = mic->inputId;
             const bool idleMute = autoMute.load() && previousCapture == Capture::Active
                                   && capture == Capture::Idle;
-            master.Observe(mute, switched, mic->events.externalMute.exchange(false), idleMute);
-            if (capture != Capture::Active || mute != 1) pendingPrompt = 0;
+            if (switched) lastAttempt = 0;
+            const bool outsideMute = mic->events.externalMute.exchange(false);
+            const bool attempt = mic->events.externalUnmute.exchange(false) && (master.target == 1 || outsideMute);
+            master.Observe(mute, switched, outsideMute, idleMute);
+            // Invalidate consent on a capture boundary, but not on repeated
+            // attempts that are about to be corrected on this same endpoint.
+            if (capture != previousCapture || mute < 0) pendingPrompt = 0;
             if (wake == Command) {
                 const int request = requestedMute.exchange(-1);
                 UINT answer = acceptedPrompt.exchange(0);
@@ -350,7 +372,7 @@ void Watch(HWND window, Listener& events) {
                     master.target = request;
                     pendingPrompt = 0;
                 } else if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
-                    // The same uninterrupted muted capture is still active.
+                    // The same input and capture state are still selected.
                     master.target = 0;
                 }
             }
@@ -369,13 +391,23 @@ void Watch(HWND window, Listener& events) {
             }
             if (mute == master.target) failedTarget = -1;
             if (mute != 1) pendingPrompt = 0;
-            else if (master.target == 1 && ShouldAsk(previousCapture, capture, mute)) {
+            if (master.target != 1) lastAttempt = 0;
+            bool askAttempt = false;
+            if (attempt && master.target == 1) {
+                const auto now = GetTickCount64();
+                askAttempt = AskAfterAttempt(now, lastAttempt, mute, idleMute);
+                lastAttempt = now;
+            }
+            if (master.target == 1 && (askAttempt || ShouldAsk(previousCapture, capture, mute))) {
                 auto ids = mic->ActiveProcesses();
                 std::lock_guard<std::mutex> guard(promptLock);
                 promptProcesses = std::move(ids);
-                pendingPrompt = ++sequence;
+                sequence = sequence == UnmuteAttempt - 1 ? 1 : sequence + 1;
+                pendingPrompt = sequence | (askAttempt ? UnmuteAttempt : 0u);
             }
-            if (wake != MicChanged || capture != previousCapture || mute != previousMute) {
+            // A corrected unmute can leave the displayed mute state unchanged.
+            if (wake != MicChanged || capture != previousCapture || mute != previousMute ||
+                oldPrompt != pendingPrompt.load()) {
                 previousCapture = capture;
                 previousMute = mute;
                 PostMessageW(window, MicChangedMessage, static_cast<WPARAM>(capture), mute);

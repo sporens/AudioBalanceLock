@@ -12,7 +12,7 @@
                    AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap" />
         <TextBlock x:Name="Request" Margin="0,10,0,0" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite">
-            <Run x:Name="AppNames" FontWeight="SemiBold" Text="An app" /><Run Text=" started using your muted microphone." />
+            <Run x:Name="Attempt" /><Run x:Name="AppNames" FontWeight="SemiBold" Text="An app" /><Run x:Name="Reason" Text=" started using your muted microphone." />
         </TextBlock>
         <TextBlock Margin="0,8,0,20" TextWrapping="Wrap"
                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
