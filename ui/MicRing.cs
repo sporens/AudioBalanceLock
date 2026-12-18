@@ -31,8 +31,15 @@ internal sealed class MicRing : Window
         ShowInTaskbar = false;
         Topmost = true;
         Width = Height = SystemParameters.SmallIconWidth;
-        // The same icon as the tray, with transparent corners for shell access.
-        Content = icon;
+        // A nonzero alpha keeps gaps around the glyph clickable without a visible disc.
+        Content = new Grid
+        {
+            Children =
+            {
+                new System.Windows.Shapes.Ellipse { Fill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) },
+                icon
+            }
+        };
         MouseLeftButtonUp += (_, _) => ClickRing(false);
         MouseRightButtonUp += (_, _) => ClickRing(true);
         Closed += (_, _) => watch?.Stop();
