@@ -43,7 +43,7 @@ Click the microphone icon to mute or unmute the default Windows recording device
 
 **Experimental Windows 11 mode** — Right-click either tray icon and select **Mic ring (experimental)**. The setting is off by default and saved in `bal.txt`. On a recognized English Windows taskbar, the app draws a red ring around the Windows microphone indicator during capture and removes its own microphone icon. Click the red rim to toggle mute or right-click the rim for the app menu. The unpainted area still belongs to Windows. A slash crosses the ring while muted.
 
-This experiment relies on undocumented Explorer button names. If the match is missing or ambiguous, or the button also reports location or camera use, the separate icon remains available. Windows can still show both icons. Uncheck **Mic ring (experimental)** to restore the separate icon immediately.
+This experiment uses Explorer’s accessibility information. During confirmed capture on the default microphone, it can also recognize a single system button labeled **Privacy**. The Windows indicator remains visible underneath the ring. If the match is missing or ambiguous, or the button also reports location or camera use, the separate icon remains available. Windows can still show both icons. Uncheck **Mic ring (experimental)** to restore the separate icon immediately.
 
 Use **Show balance tray icon** to hide or restore the balance icon. Choose **Restore balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored**. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
 

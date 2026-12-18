@@ -124,30 +124,73 @@ internal sealed class MicRing : Window
             Trace.TraceWarning("Microphone ring unavailable: {0}", error.Message);
             if (!Dispatcher.HasShutdownStarted) RestoreIcon();
         }
-
     }
 
-    internal static bool Matches(string className, string name) =>
-        (className == "SystemTray.PrivacyButton" || className == "SystemTray.MicrophoneButton")
-        && name.Contains("microphone", StringComparison.OrdinalIgnoreCase)
-        && !name.Contains("location", StringComparison.OrdinalIgnoreCase)
-        && !name.Contains("camera", StringComparison.OrdinalIgnoreCase);
+    private const string PrivacyButton = "SystemTray.PrivacyButton";
+    private const string MicrophoneButton = "SystemTray.MicrophoneButton";
+    private const string SystemIcon = "SystemTrayIcon";
+
+    // Explorer can expose a generic button class and put the usage details in
+    // HelpText or ItemStatus. Never match NotifyItemIcon (including our own).
+    internal static bool Matches(string className, string id, string name, string help, string status)
+    {
+        if (id == "NotifyItemIcon") return false;
+        bool dedicated = className is PrivacyButton or MicrophoneButton;
+        if (!dedicated && (id != SystemIcon || !className.StartsWith("SystemTray.", StringComparison.Ordinal)))
+            return false;
+
+        const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+        string details = $"{name} {help} {status}";
+        if (details.Contains("location", ignoreCase) || details.Contains("camera", ignoreCase)
+            || details.Contains("screen capture", ignoreCase))
+            return false;
+
+        if (className == MicrophoneButton) return true;
+        string label = name.Trim();
+        if (details.Contains("microphone", ignoreCase))
+            return dedicated || label.Length == 0 || IsMicLabel(label);
+        // Some builds expose only the resource label "Privacy". Accept it
+        // during confirmed capture only, with no conflicting usage details.
+        return label.Equals("Privacy", ignoreCase)
+            && string.IsNullOrWhiteSpace(help) && string.IsNullOrWhiteSpace(status);
+    }
+
+    private static bool IsMicLabel(string label) =>
+        label.StartsWith("Privacy", StringComparison.OrdinalIgnoreCase)
+        || label.StartsWith("Microphone", StringComparison.OrdinalIgnoreCase)
+        || label.StartsWith("Apps using your microphone", StringComparison.OrdinalIgnoreCase);
 
     private static Rect FindMicButton(AutomationElement bar)
     {
-        var buttons = bar.FindAll(TreeScope.Descendants,
-            new OrCondition(
-                new PropertyCondition(AutomationElement.ClassNameProperty, "SystemTray.PrivacyButton"),
-                new PropertyCondition(AutomationElement.ClassNameProperty, "SystemTray.MicrophoneButton")));
+        // Get the properties in one UI Automation request instead of crossing
+        // the process boundary for each property of every system tray button.
+        var cache = new CacheRequest { TreeScope = TreeScope.Element };
+        cache.Add(AutomationElement.ClassNameProperty);
+        cache.Add(AutomationElement.AutomationIdProperty);
+        cache.Add(AutomationElement.NameProperty);
+        cache.Add(AutomationElement.HelpTextProperty);
+        cache.Add(AutomationElement.ItemStatusProperty);
+        cache.Add(AutomationElement.IsOffscreenProperty);
+        cache.Add(AutomationElement.BoundingRectangleProperty);
+        AutomationElementCollection buttons;
+        using (cache.Activate())
+        {
+            buttons = bar.FindAll(TreeScope.Descendants, new OrCondition(
+                new PropertyCondition(AutomationElement.ClassNameProperty, PrivacyButton),
+                new PropertyCondition(AutomationElement.ClassNameProperty, MicrophoneButton),
+                new PropertyCondition(AutomationElement.AutomationIdProperty, SystemIcon)));
+        }
         Rect match = Rect.Empty;
         foreach (AutomationElement button in buttons)
         {
-            var info = button.Current;
-            if (!Matches(info.ClassName, info.Name) || info.IsOffscreen) continue;
+            var info = button.Cached;
+            if (info.IsOffscreen || !Matches(info.ClassName, info.AutomationId, info.Name,
+                info.HelpText, info.ItemStatus)) continue;
             Rect bounds = info.BoundingRectangle;
-            if (!match.IsEmpty || bounds.Width < 20 || bounds.Height < 28 ||
+            if (bounds.IsEmpty || bounds.Width < 16 || bounds.Height < 16 ||
                 bounds.Width > bounds.Height || !bar.Current.BoundingRectangle.Contains(bounds))
-                return Rect.Empty;
+                continue;
+            if (!match.IsEmpty && bounds != match) return Rect.Empty;
             match = bounds;
         }
         return match;
@@ -157,6 +200,9 @@ internal sealed class MicRing : Window
     // thread. Wait for notifications, coalescing bursts of Explorer layout events.
     private sealed class TaskbarWatch
     {
+        // UI Automation can deadlock when one thread removes event handlers
+        // while another registers them during a rapid stop/start.
+        private static readonly object SubscriptionLock = new();
         private readonly MicRing ring;
         private readonly AutoResetEvent changed = new(true);
         private volatile bool stopped;
@@ -187,11 +233,16 @@ internal sealed class MicRing : Window
         {
             try
             {
-                if (sender is AutomationElement element &&
-                    element.Current.ClassName is "SystemTray.PrivacyButton" or "SystemTray.MicrophoneButton")
+                if (sender is not AutomationElement element) return;
+                var info = element.Cached;
+                if (info.ClassName is PrivacyButton or MicrophoneButton ||
+                    (info.AutomationId == SystemIcon && (IsMicLabel(info.Name)
+                        || args.OldValue is string old && IsMicLabel(old)
+                        || args.NewValue is string current && IsMicLabel(current))))
                     Signal();
             }
             catch (ElementNotAvailableException) { Signal(); }
+            catch (InvalidOperationException) { Signal(); }
             catch (COMException) { Signal(); }
         }
 
@@ -206,6 +257,11 @@ internal sealed class MicRing : Window
         }
 
         private void Run()
+        {
+            lock (SubscriptionLock) Watch();
+        }
+
+        private void Watch()
         {
             try
             {
@@ -223,9 +279,16 @@ internal sealed class MicRing : Window
                             {
                                 bar = AutomationElement.FromHandle(hwnd);
                                 Automation.AddStructureChangedEventHandler(bar, TreeScope.Subtree, LayoutChanged);
+                                // Cache the sender metadata so callbacks never query Explorer synchronously.
+                                var metadata = new CacheRequest { TreeScope = TreeScope.Element };
+                                metadata.Add(AutomationElement.ClassNameProperty);
+                                metadata.Add(AutomationElement.AutomationIdProperty);
+                                metadata.Add(AutomationElement.NameProperty);
+                                using var cache = metadata.Activate();
                                 Automation.AddAutomationPropertyChangedEventHandler(bar, TreeScope.Subtree,
                                     ButtonChanged, AutomationElement.BoundingRectangleProperty,
-                                    AutomationElement.NameProperty, AutomationElement.IsOffscreenProperty);
+                                    AutomationElement.NameProperty, AutomationElement.HelpTextProperty,
+                                    AutomationElement.ItemStatusProperty, AutomationElement.IsOffscreenProperty);
                             }
                         }
                         if (bar != null) bounds = FindMicButton(bar);
