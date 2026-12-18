@@ -39,6 +39,7 @@ constexpr UINT kMicMessage = WM_APP + 4;
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRestoreMessage = WM_APP + 2;
 constexpr UINT kOpenMenuMessage = WM_APP + 3;
+int g_muteHotkeyId = 0;
 constexpr wchar_t kTrayWindowClass[] = L"AudioBalanceTray";
 constexpr wchar_t kStartupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kStartupEntry[] = L"AudioBalanceLock";
@@ -790,6 +791,44 @@ BALANCE_EXPORT UINT GetTrayOptions() {
         | (tray.micRing ? kMicRingOption : 0u) | (tray.autoMute ? kAutoMuteOption : 0u);
 }
 
+constexpr bool ValidMuteShortcut(UINT modifiers, UINT key) {
+    // Use two or more modifiers to avoid intercepting normal typing and editing.
+    const bool validModifiers = modifiers == (MOD_CONTROL | MOD_ALT) ||
+        modifiers == (MOD_CONTROL | MOD_SHIFT) || modifiers == (MOD_ALT | MOD_SHIFT) ||
+        modifiers == (MOD_CONTROL | MOD_ALT | MOD_SHIFT);
+    return validModifiers && ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') ||
+                              (key >= VK_F1 && key <= VK_F11));
+}
+
+static_assert(ValidMuteShortcut(MOD_CONTROL | MOD_ALT, 'M'));
+static_assert(!ValidMuteShortcut(0, 'M') && !ValidMuteShortcut(MOD_CONTROL | MOD_ALT, VK_F12));
+
+BALANCE_EXPORT BOOL GetMuteShortcut(UINT* modifiers, UINT* key) {
+    *modifiers = g_settings.tray.muteModifiers;
+    *key = g_settings.tray.muteKey;
+    return g_muteHotkeyId != 0;
+}
+
+// Keep the previous registration until both the new binding and the save succeed.
+BALANCE_EXPORT int SetMuteShortcut(UINT modifiers, UINT key) {
+    auto preferences = g_settings.tray;
+    if (g_muteHotkeyId && preferences.muteModifiers == modifiers && preferences.muteKey == key)
+        return 0;
+    const HWND owner = g_speaker.data.hWnd;
+    const int next = key ? (g_muteHotkeyId == 1 ? 2 : 1) : 0;
+    if (key && (!ValidMuteShortcut(modifiers, key) ||
+                !RegisterHotKey(owner, next, modifiers | MOD_NOREPEAT, key))) return 1;
+    preferences.muteModifiers = key ? modifiers : 0;
+    preferences.muteKey = key;
+    if (!SaveTrayPreferences(preferences)) {
+        if (next) UnregisterHotKey(owner, next);
+        return 2;
+    }
+    if (g_muteHotkeyId) UnregisterHotKey(owner, g_muteHotkeyId);
+    g_muteHotkeyId = next;
+    return 0;
+}
+
 BALANCE_EXPORT int GetMicMute() {
     return g_micState;
 }
@@ -1002,6 +1041,10 @@ void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_HOTKEY && g_muteHotkeyId && wParam == static_cast<WPARAM>(g_muteHotkeyId)) {
+        ExecuteTrayCommand(hwnd, static_cast<UINT>(TrayCommand::ToggleMicMute), 0, 0);
+        return 0;
+    }
     if (msg == kOpenMenuMessage) {
         ShowTrayMenu(hwnd);
         return 0;
@@ -1143,11 +1186,21 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
     const bool iconVisible = ApplyTrayIcons(g_settings.tray.icons);
+    const auto& tray = g_settings.tray;
+    if (tray.muteKey) {
+        if (ValidMuteShortcut(tray.muteModifiers, tray.muteKey) &&
+            RegisterHotKey(hwnd, 1, tray.muteModifiers | MOD_NOREPEAT, tray.muteKey))
+            g_muteHotkeyId = 1;
+        else
+            MessageBoxW(hwnd, L"The mute shortcut is unavailable. Choose another shortcut in Settings.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+    }
     if (!iconVisible && !startedWithWindows) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);
     }
 
     runApp();
+    if (g_muteHotkeyId) UnregisterHotKey(hwnd, g_muteHotkeyId);
     AudioMonitor::Stop();
     EndBalanceEdit();
     g_speaker.SetVisible(false);

@@ -43,6 +43,7 @@ On Windows, play stereo audio in an app with a visible window and enable **Balan
 Verify these behaviors on Windows for changes to the tray or balance controls.
 
 - **Settings.** Switch between Speaker, Microphone, and Both. Confirm the selected icons appear, including after restarting Explorer. Confirm the left click opens balance controls for Speaker and toggles mute for Microphone. Check the selection after restarting. Toggle notifications with Space, close with Escape, and reopen to verify the saved setting. Restore the original setting.
+- **Global shortcut.** Set a free shortcut, restart, and test with another window focused. Holding the key should toggle mute once. Try a shortcut reserved by another app and check the old binding still works. Turn it off and confirm the combination is free.
 - **Keyboard.** Open the balance panel and commands from the notification area without a mouse. Reach every enabled control with Tab, activate commands with Enter or Space, and dismiss a popup with Escape. Applying or canceling a balance edit should return focus to the tray icon when it is visible.
 - **Screen readers.** With Narrator, verify that controls expose their purpose, sliders expose their values and direction, and tray settings announce their on or off state. Tray commands should expose the UI Automation Invoke pattern.
 - **Status messages.** Trigger an unavailable-output message, a balance restore, and an applied window pan. Verify that the messages are announced without moving focus and that actionable errors stay visible in the balance panel.

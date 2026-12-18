@@ -25,6 +25,8 @@ internal enum TrayOptions : uint
     UnmutePrompts = 128
 }
 
+internal enum ShortcutResult { Success, Unavailable, SaveFailed }
+
 internal enum TrayCommand : uint
 {
     Restore = 1,
@@ -66,6 +68,12 @@ internal static class NativeTray
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern TrayOptions GetTrayOptions();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern bool GetMuteShortcut(out uint modifiers, out uint key);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ShortcutResult SetMuteShortcut(uint modifiers, uint key);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint PendingMicPrompt();

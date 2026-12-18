@@ -24,6 +24,8 @@ struct TrayPreferences {
     bool micRing = false;
     bool autoMute = false;
     bool unmutePrompts = true;
+    unsigned muteModifiers = 0;
+    unsigned muteKey = 0;
 };
 
 struct Settings {

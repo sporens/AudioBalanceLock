@@ -96,6 +96,35 @@
                         <CheckBox x:Name="UnmutePrompts" Content="Show unmute prompts"
                                   Tag="Ask when an app starts using the muted microphone or tries to unmute it." />
                         <Separator />
+                        <StackPanel Margin="14,10">
+                            <DockPanel>
+                                <Button x:Name="EditShortcut" DockPanel.Dock="Right" Click="BeginShortcut"
+                                        MinWidth="76" AutomationProperties.Name="Edit global mute shortcut" />
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Global mute shortcut" />
+                                    <TextBlock x:Name="ShortcutStatus" FontSize="12" Margin="0,3,0,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <StackPanel x:Name="ShortcutEditor" Visibility="Collapsed" Margin="0,8,0,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <ComboBox x:Name="Modifiers" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              Width="167" AutomationProperties.Name="Shortcut modifiers" />
+                                    <TextBlock Text="+" Margin="8,0" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="ShortcutKey" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              Width="80" MaxDropDownHeight="220"
+                                              AutomationProperties.Name="Shortcut key" />
+                                </StackPanel>
+                                <TextBlock x:Name="ShortcutError" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                    <Button x:Name="DisableShortcut" Click="RemoveShortcut" Content="Turn off" />
+                                    <Button Click="CancelShortcut" Content="Cancel" Margin="8,0" />
+                                    <Button Click="SaveShortcut" Content="Save" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                        <Separator />
                         <CheckBox x:Name="MicOverlay" Content="Red mic overlay (experimental)"
                                   Tag="Show a red microphone over the Windows 11 privacy icon during capture." />
                     </StackPanel>

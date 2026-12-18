@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -11,6 +12,9 @@ public partial class SettingsWindow : Window
     {
         InitializeComponent();
         MaxHeight = SystemParameters.WorkArea.Height;
+        Modifiers.ItemsSource = ModifierNames;
+        ShortcutKey.ItemsSource = KeyNames;
+        RefreshShortcut();
         var settings = new (CheckBox Control, TrayOptions Flag, TrayCommand Command)[]
         {
             (AutoMute, TrayOptions.AutoMute, TrayCommand.ToggleAutoMute),
@@ -76,12 +80,82 @@ public partial class SettingsWindow : Window
         Refresh();
     }
 
+    private static readonly Dictionary<uint, string> ModifierNames = new()
+    {
+        [3] = "Ctrl + Alt", [6] = "Ctrl + Shift", [5] = "Alt + Shift", [7] = "Ctrl + Alt + Shift"
+    };
+
+    private static readonly Dictionary<uint, string> KeyNames = BuildKeyNames();
+
+    private static Dictionary<uint, string> BuildKeyNames()
+    {
+        var names = new Dictionary<uint, string>();
+        for (char c = 'A'; c <= 'Z'; c++) names[c] = c.ToString();
+        for (char c = '0'; c <= '9'; c++) names[c] = c.ToString();
+        for (uint n = 1; n <= 11; n++) names[0x6F + n] = $"F{n}";
+        return names;
+    }
+
+    private void RefreshShortcut()
+    {
+        bool active = NativeTray.GetMuteShortcut(out uint modifiers, out uint key);
+        Modifiers.SelectedValue = ModifierNames.ContainsKey(modifiers) ? modifiers : 3u;
+        ShortcutKey.SelectedValue = KeyNames.ContainsKey(key) ? key : (uint)'M';
+        ShortcutStatus.Text = key == 0 ? "Off" : active
+            ? $"{ModifierNames[modifiers]} + {KeyNames[key]}" : "Unavailable";
+        EditShortcut.Content = key == 0 ? "Set…" : "Change…";
+        DisableShortcut.Visibility = key == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ShortcutEditor.Visibility = Visibility.Collapsed;
+        EditShortcut.Visibility = Visibility.Visible;
+    }
+
+    private void BeginShortcut(object sender, RoutedEventArgs e)
+    {
+        ShortcutError.Visibility = Visibility.Collapsed;
+        EditShortcut.Visibility = Visibility.Collapsed;
+        ShortcutEditor.Visibility = Visibility.Visible;
+        Modifiers.Focus();
+        ShortcutEditor.BringIntoView();
+    }
+
+    private void SaveShortcut(object sender, RoutedEventArgs e)
+    {
+        if (Modifiers.SelectedValue is uint modifiers && ShortcutKey.SelectedValue is uint key)
+            ApplyShortcut(modifiers, key);
+    }
+
+    private void RemoveShortcut(object sender, RoutedEventArgs e) => ApplyShortcut(0, 0);
+
+    private void ApplyShortcut(uint modifiers, uint key)
+    {
+        var result = NativeTray.SetMuteShortcut(modifiers, key);
+        if (result == ShortcutResult.Success)
+        {
+            RefreshShortcut();
+            EditShortcut.Focus();
+            return;
+        }
+        ShortcutError.Text = result == ShortcutResult.Unavailable
+            ? "This shortcut is unavailable. Choose another combination."
+            : "Could not save the shortcut. Check write access to the app folder.";
+        ShortcutError.Visibility = Visibility.Visible;
+        LiveRegion.Announce(ShortcutError);
+    }
+
+    private void CancelShortcut(object sender, RoutedEventArgs e)
+    {
+        RefreshShortcut();
+        EditShortcut.Focus();
+    }
+
     private void Done(object sender, RoutedEventArgs e) => Close();
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Escape) return;
+        if (Modifiers.IsDropDownOpen || ShortcutKey.IsDropDownOpen) return;
         e.Handled = true;
-        Close();
+        if (ShortcutEditor.IsVisible) CancelShortcut(sender, e);
+        else Close();
     }
 }
