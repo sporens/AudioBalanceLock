@@ -14,8 +14,11 @@ struct OutputBalance {
     int fade = 0;
 };
 
+// Preserve the old speaker visibility field: 0 meant microphone only, 1 meant both.
+enum class TrayIcons { Microphone = 0, Both = 1, Speaker = 2 };
+
 struct TrayPreferences {
-    bool microphoneIcon = false;
+    TrayIcons icons = TrayIcons::Both;
     bool notifyOnRestore = true;
     bool panWindows = false;
     bool micRing = false;

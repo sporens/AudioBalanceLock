@@ -1,4 +1,4 @@
-"""Build the six tray resources with Python's standard library."""
+"""Build the tray resources with Python's standard library."""
 from math import hypot
 from pathlib import Path
 from struct import pack
@@ -9,7 +9,26 @@ WHITE = (255, 255, 255)
 SIZES = (16, 20, 24, 28, 32, 40, 48, 64)
 
 
+def speaker(x, y):
+    # Speaker cone and two sound waves above a centered balance slider.
+    cone = max(1.5 - x, x - 8, abs(y - 5) - max(2, x - 3.5))
+    waves = min(abs(hypot(x - 8, y - 5) - r) for r in (3, 5.75))
+    waves = max(waves - 0.7, abs(y - 5) - (x - 8))
+    thumb = hypot(x - 8, y - 13)
+    track = hypot(x - max(1, min(15, x)), y - 13)
+    if thumb <= 2.3:
+        return (91, 214, 255)
+    if thumb < 2.95:
+        return INK
+    distance = min(cone, waves, track - 0.75)
+    if distance <= 0:
+        return WHITE
+    return INK if distance <= 0.55 else None
+
+
 def sample(x, y, color, muted):
+    if color is None:
+        return speaker(x, y)
     if muted:
         t = max(2, min(14, (x + y) / 2))
         slash = hypot(x - t, y - t)
@@ -73,6 +92,7 @@ def icon(color, muted):
 
 
 if __name__ == "__main__":
+    Path(__file__).with_name("speaker.ico").write_bytes(icon(None, False))
     for name, color in COLORS.items():
         for muted in (False, True):
             suffix = "-muted" if muted else ""

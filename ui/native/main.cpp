@@ -35,21 +35,58 @@ int g_lockedRearChannel = -1;
 IAudioEndpointVolume* g_endpointVolume = nullptr;
 IMMDevice* g_currentDevice = nullptr;
 ComPtr<IMMDeviceEnumerator> g_deviceEnumerator;
+constexpr UINT kMicMessage = WM_APP + 4;
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRestoreMessage = WM_APP + 2;
 constexpr UINT kOpenMenuMessage = WM_APP + 3;
 constexpr wchar_t kTrayWindowClass[] = L"AudioBalanceTray";
 constexpr wchar_t kStartupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kStartupEntry[] = L"AudioBalanceLock";
-NOTIFYICONDATAW g_trayIcon{};
-HICON g_speakerImage = nullptr;
-HICON g_micImage = nullptr;
+struct TrayEntry {
+    NOTIFYICONDATAW data{};
+    bool added = false;
+    bool version4 = false;
+
+    void Initialize(HWND owner, UINT id, UINT message) {
+        data.cbSize = sizeof(data);
+        data.hWnd = owner;
+        data.uID = id;
+        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+        data.uCallbackMessage = message;
+    }
+
+    bool SetVisible(bool visible, bool changed = false) {
+        if (visible == added && !changed) return true;
+        if (!visible) {
+            if (added && !Shell_NotifyIconW(NIM_DELETE, &data)) return false;
+            added = false;
+            return true;
+        }
+        if (!data.hIcon) return false;
+        if (added && Shell_NotifyIconW(NIM_MODIFY, &data)) return true;
+        added = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+        if (added) {
+            data.uVersion = NOTIFYICON_VERSION_4;
+            version4 = Shell_NotifyIconW(NIM_SETVERSION, &data) != FALSE;
+        }
+        return added;
+    }
+
+    bool Bounds(RECT& bounds) const {
+        NOTIFYICONIDENTIFIER icon{};
+        icon.cbSize = sizeof(icon);
+        icon.hWnd = data.hWnd;
+        icon.uID = data.uID;
+        return added && SUCCEEDED(Shell_NotifyIconGetRect(&icon, &bounds));
+    }
+};
+
+TrayEntry g_speaker, g_microphone;
+bool g_menuFromMic = false;
 Capture g_capture = Capture::Unknown;
 int g_micState = -1;
 bool g_micDecorated = false;
 UINT g_taskbarCreated = 0;
-bool g_iconAdded = false;
-bool g_trayUsesVersion4 = false;
 
 using ShowPopupCallback = void (*)(HWND, LONG, LONG);
 using ShowNoticeCallback = void (*)(HWND);
@@ -579,13 +616,15 @@ enum class TrayCommand : UINT {
     Restore = 1,
     Configure = 2,
     Exit = 4,
-    SwitchTrayIcon = 5,
+    SelectSpeaker = 5,
     ToggleNotifications = 6,
     ToggleStartup = 7,
     ToggleWindowBalance = 8,
     ToggleMicMute = 9,
     ToggleMicRing = 10,
     ToggleAutoMute = 11,
+    SelectMicrophone = 12,
+    SelectBoth = 13,
 };
 
 constexpr UINT kMicrophoneIconOption = 1;
@@ -594,6 +633,7 @@ constexpr UINT kStartupOption = 4;
 constexpr UINT kPanWindowsOption = 8;
 constexpr UINT kMicRingOption = 16;
 constexpr UINT kAutoMuteOption = 32;
+constexpr UINT kSpeakerIconOption = 64;
 
 // Pin every value so a reordering here fails the build instead of the app.
 static_assert(static_cast<int>(CommitResult::Success) == 0);
@@ -602,7 +642,7 @@ static_assert(static_cast<int>(CommitResult::SaveFailed) == 2);
 static_assert(static_cast<unsigned>(TrayCommand::Restore) == 1);
 static_assert(static_cast<unsigned>(TrayCommand::Configure) == 2);
 static_assert(static_cast<unsigned>(TrayCommand::Exit) == 4);
-static_assert(static_cast<unsigned>(TrayCommand::SwitchTrayIcon) == 5);
+static_assert(static_cast<unsigned>(TrayCommand::SelectSpeaker) == 5);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleNotifications) == 6);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleStartup) == 7);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleWindowBalance) == 8);
@@ -613,6 +653,9 @@ static_assert(kStartupOption == 4);
 static_assert(kPanWindowsOption == 8);
 static_assert(kMicRingOption == 16);
 static_assert(kAutoMuteOption == 32);
+static_assert(kSpeakerIconOption == 64);
+static_assert(static_cast<unsigned>(TrayCommand::SelectMicrophone) == 12);
+static_assert(static_cast<unsigned>(TrayCommand::SelectBoth) == 13);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleAutoMute) == 11);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleMicRing) == 10);
 
@@ -726,17 +769,9 @@ BALANCE_EXPORT BOOL ConfirmAction(HWND owner, const wchar_t* instruction, const 
                        MB_DEFBUTTON2) == IDYES;
 }
 
-bool GetTrayIconBounds(RECT& bounds) {
-    NOTIFYICONIDENTIFIER icon{};
-    icon.cbSize = sizeof(icon);
-    icon.hWnd = g_trayIcon.hWnd;
-    icon.uID = g_trayIcon.uID;
-    return SUCCEEDED(Shell_NotifyIconGetRect(&icon, &bounds));
-}
-
 BALANCE_EXPORT BOOL IsBalanceTrayIconPoint(LONG x, LONG y) {
     RECT bounds{};
-    return !g_settings.tray.microphoneIcon && g_iconAdded && GetTrayIconBounds(bounds) && PtInRect(&bounds, {x, y});
+    return g_speaker.Bounds(bounds) && PtInRect(&bounds, {x, y});
 }
 BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
     RECT bounds{};
@@ -747,7 +782,8 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
 }
 
 BALANCE_EXPORT void FocusTrayIcon() {
-    if (g_iconAdded) Shell_NotifyIconW(NIM_SETFOCUS, &g_trayIcon);
+    auto& entry = g_microphone.added && (g_menuFromMic || !g_speaker.added) ? g_microphone : g_speaker;
+    if (entry.added) Shell_NotifyIconW(NIM_SETFOCUS, &entry.data);
 }
 
 void ShowBalanceWindow(HWND owner, POINT anchor) {
@@ -765,7 +801,9 @@ void ShowTrayMenu(HWND hwnd) {
 
 BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
-    return (tray.microphoneIcon ? kMicrophoneIconOption : 0u) | (tray.notifyOnRestore ? kNotifyOption : 0u)
+    return (tray.icons != TrayIcons::Speaker ? kMicrophoneIconOption : 0u)
+        | (tray.icons != TrayIcons::Microphone ? kSpeakerIconOption : 0u)
+        | (tray.notifyOnRestore ? kNotifyOption : 0u)
         | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u)
         | (tray.micRing ? kMicRingOption : 0u) | (tray.autoMute ? kAutoMuteOption : 0u);
 }
@@ -787,46 +825,38 @@ HICON CreateMicIcon(int state, Capture capture) {
 }
 
 BALANCE_EXPORT HICON CurrentMicIcon() {
-    if (!g_micImage) g_micImage = CreateMicIcon(g_micState, g_capture);
-    return g_micImage;
+    if (!g_microphone.data.hIcon) g_microphone.data.hIcon = CreateMicIcon(g_micState, g_capture);
+    return g_microphone.data.hIcon;
 }
 
-// Keep a single Explorer identity across both click actions. Only withdraw it
-// while the Windows privacy overlay is already displaying the selected microphone.
-bool UpdateTrayIcon(bool microphone) {
-    if (microphone && g_micDecorated) {
-        if (g_iconAdded && !Shell_NotifyIconW(NIM_DELETE, &g_trayIcon)) return false;
-        g_iconAdded = false;
-        return true;
-    }
+bool ShowMicrophone(bool visible, bool changed = false) {
+    if (!visible || g_micDecorated) return g_microphone.SetVisible(false);
+    if (!changed && g_microphone.added) return true;
+    if (!CurrentMicIcon()) return false;
+    std::wstring tip = g_capture == Capture::Active ? L"Microphone in use" :
+        g_capture == Capture::Idle ? L"Microphone idle" : L"Microphone activity unknown";
+    tip += g_micState < 0 ? L" - mute unavailable" : g_micState ? L" - muted" : L" - unmuted";
+    lstrcpyW(g_microphone.data.szTip, tip.c_str());
+    return g_microphone.SetVisible(true, changed);
+}
 
-    g_trayIcon.hIcon = microphone ? CurrentMicIcon() : g_speakerImage;
-    if (!g_trayIcon.hIcon) return false;
-    if (microphone) {
-        std::wstring tip = g_capture == Capture::Active ? L"Microphone in use" :
-            g_capture == Capture::Idle ? L"Microphone idle" : L"Microphone activity unknown";
-        tip += g_micState < 0 ? L" - mute unavailable" : g_micState ? L" - muted" : L" - unmuted";
-        lstrcpyW(g_trayIcon.szTip, tip.c_str());
-    } else {
-        lstrcpyW(g_trayIcon.szTip, L"Audio Balance Lock");
-    }
-    if (g_iconAdded && Shell_NotifyIconW(NIM_MODIFY, &g_trayIcon)) return true;
-    g_iconAdded = Shell_NotifyIconW(NIM_ADD, &g_trayIcon) != FALSE;
-    if (g_iconAdded) {
-        g_trayIcon.uVersion = NOTIFYICON_VERSION_4;
-        g_trayUsesVersion4 = Shell_NotifyIconW(NIM_SETVERSION, &g_trayIcon) != FALSE;
-    }
-    return g_iconAdded;
+bool ApplyTrayIcons(TrayIcons icons) {
+    // Add the replacement before withdrawing the old icon.
+    if (icons == TrayIcons::Microphone)
+        return ShowMicrophone(true) && g_speaker.SetVisible(false);
+    const bool speaker = g_speaker.SetVisible(true);
+    if (icons == TrayIcons::Speaker) return speaker && ShowMicrophone(false);
+    return ShowMicrophone(true) && speaker;
 }
 
 void UpdateMicState(Capture capture, int state) {
     if (capture == g_capture && state == g_micState) return;
     g_capture = capture;
     g_micState = state;
-    if (g_micImage) DestroyIcon(g_micImage);
-    g_micImage = nullptr;
+    if (g_microphone.data.hIcon) DestroyIcon(g_microphone.data.hIcon);
+    g_microphone.data.hIcon = nullptr;
     if (capture != Capture::Active || state < 0) g_micDecorated = false;
-    if (g_settings.tray.microphoneIcon) UpdateTrayIcon(true);
+    if (g_settings.tray.icons != TrayIcons::Speaker) ShowMicrophone(true, true);
 }
 
 BALANCE_EXPORT UINT PendingMicPrompt() {
@@ -850,7 +880,7 @@ BALANCE_EXPORT void SetMicDecorated(BOOL decorated) {
     const bool active = decorated && ActiveMicMute() >= 0;
     if (active == g_micDecorated) return;
     g_micDecorated = active;
-    if (g_settings.tray.microphoneIcon) UpdateTrayIcon(true);
+    if (g_settings.tray.icons != TrayIcons::Speaker) ShowMicrophone(true);
 }
 
 BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y) {
@@ -866,15 +896,19 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
     case TrayCommand::Exit:
         g_shutdownApp();
         break;
-    case TrayCommand::SwitchTrayIcon: {
+    case TrayCommand::SelectSpeaker:
+    case TrayCommand::SelectMicrophone:
+    case TrayCommand::SelectBoth: {
         auto preferences = g_settings.tray;
-        preferences.microphoneIcon = !preferences.microphoneIcon;
-        if (!UpdateTrayIcon(preferences.microphoneIcon)) {
-            UpdateTrayIcon(g_settings.tray.microphoneIcon);
+        const auto command = static_cast<TrayCommand>(selected);
+        preferences.icons = command == TrayCommand::SelectSpeaker ? TrayIcons::Speaker :
+            command == TrayCommand::SelectMicrophone ? TrayIcons::Microphone : TrayIcons::Both;
+        if (!ApplyTrayIcons(preferences.icons)) {
+            ApplyTrayIcons(g_settings.tray.icons);
             MessageBoxW(hwnd, L"Windows could not update the tray icon.",
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         } else if (!SaveTrayPreferences(preferences)) {
-            UpdateTrayIcon(g_settings.tray.microphoneIcon);
+            ApplyTrayIcons(g_settings.tray.icons);
             MessageBoxW(hwnd, L"Could not save the tray setting. Check write access to the app folder.",
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         }
@@ -951,21 +985,24 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
 BALANCE_EXPORT void MicRingClick(BOOL menu, LONG x, LONG y) {
     if (ActiveMicMute() < 0) return;
     if (menu) {
-        g_showTrayPopup(g_trayIcon.hWnd, x, y);
+        g_menuFromMic = true;
+        g_showTrayPopup(g_microphone.data.hWnd, x, y);
     } else {
-        ExecuteTrayCommand(g_trayIcon.hWnd, static_cast<UINT>(TrayCommand::ToggleMicMute), x, y);
+        ExecuteTrayCommand(g_microphone.data.hWnd, static_cast<UINT>(TrayCommand::ToggleMicMute), x, y);
     }
 }
 
-void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam) {
-    const bool version4 = g_trayUsesVersion4;
+void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
+    const auto& entry = mic ? g_microphone : g_speaker;
+    if (!entry.added) return;
+    const bool version4 = entry.version4;
     const UINT event = version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
-    if (version4 && HIWORD(lParam) != g_trayIcon.uID) return;
+    if (version4 && HIWORD(lParam) != entry.data.uID) return;
 
     const bool select = version4 ? (event == NIN_SELECT || event == NIN_KEYSELECT)
                                  : event == WM_LBUTTONUP;
     if (select) {
-        if (g_settings.tray.microphoneIcon) {
+        if (mic) {
             ExecuteTrayCommand(hwnd, static_cast<UINT>(TrayCommand::ToggleMicMute), 0, 0);
         } else {
             POINT anchor{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)};
@@ -975,7 +1012,8 @@ void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam) {
     }
     if (event != (version4 ? WM_CONTEXTMENU : WM_RBUTTONUP)) return;
     RECT bounds{};
-    if (GetTrayIconBounds(bounds))
+    g_menuFromMic = mic;
+    if (entry.Bounds(bounds))
         g_showTrayPopup(hwnd, bounds.right, bounds.top);
     else
         ShowTrayMenu(hwnd);
@@ -986,8 +1024,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         ShowTrayMenu(hwnd);
         return 0;
     }
-    if (msg == kTrayMessage && g_iconAdded) {
-        HandleTrayIconEvent(hwnd, wParam, lParam);
+    if (msg == kTrayMessage || msg == kMicMessage) {
+        HandleTrayIconEvent(hwnd, wParam, lParam, msg == kMicMessage);
         return 0;
     }
     if (msg == kRestoreMessage) {
@@ -1035,9 +1073,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         AudioMonitor::Reconnect();
     if (msg == WM_DISPLAYCHANGE && g_settings.tray.micRing) g_micChanged();
     if (g_taskbarCreated && msg == g_taskbarCreated) {
-        g_iconAdded = false;
+        g_speaker.added = g_microphone.added = false;
         g_micDecorated = false;
-        UpdateTrayIcon(g_settings.tray.microphoneIcon);
+        ApplyTrayIcons(g_settings.tray.icons);
         if (g_settings.tray.micRing) g_micChanged();
         return 0;
     }
@@ -1099,27 +1137,25 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     }
     RefreshAudioEndpoint(hwnd);
 
-    g_trayIcon.cbSize = sizeof(g_trayIcon);
-    g_trayIcon.hWnd = hwnd;
-    g_trayIcon.uID = 1;
-    g_trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-    g_trayIcon.uCallbackMessage = kTrayMessage;
+    g_speaker.Initialize(hwnd, 1, kTrayMessage);
+    g_microphone.Initialize(hwnd, 2, kMicMessage);
+    lstrcpyW(g_speaker.data.szTip, L"Audio Balance Lock");
     const auto iconPath = ConfigPath().parent_path() / L"app.ico";
     const int iconWidth = GetSystemMetrics(SM_CXSMICON);
     const int iconHeight = GetSystemMetrics(SM_CYSMICON);
     HICON trayImage = static_cast<HICON>(LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON,
                                                    iconWidth, iconHeight, LR_LOADFROMFILE));
     if (!trayImage) {
-        trayImage = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_AUDIO_BALANCE),
+        trayImage = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_SPEAKER_BALANCE),
                                                  IMAGE_ICON, iconWidth, iconHeight, 0));
     }
-    g_speakerImage = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
+    g_speaker.data.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
     g_micState = GetMicMute();
     AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
     if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
         MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
-    const bool iconVisible = UpdateTrayIcon(g_settings.tray.microphoneIcon);
+    const bool iconVisible = ApplyTrayIcons(g_settings.tray.icons);
     if (!iconVisible && !startedWithWindows) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);
     }
@@ -1127,8 +1163,9 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     runApp();
     AudioMonitor::Stop();
     EndBalanceEdit();
-    if (g_iconAdded) Shell_NotifyIconW(NIM_DELETE, &g_trayIcon);
-    if (g_micImage) DestroyIcon(g_micImage);
+    g_speaker.SetVisible(false);
+    g_microphone.SetVisible(false);
+    if (g_microphone.data.hIcon) DestroyIcon(g_microphone.data.hIcon);
     WindowBalance::Stop();
     CleanupAudio();
     g_deviceEnumerator.reset();

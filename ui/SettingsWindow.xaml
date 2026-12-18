@@ -74,11 +74,8 @@
         </Style>
     </Window.Resources>
     <DockPanel Margin="22,0,22,16">
-        <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
-            <Button DockPanel.Dock="Right" Content="Done" MinWidth="88" MinHeight="32" Click="Done" />
-            <TextBlock Text="Changes are saved automatically." VerticalAlignment="Center" FontSize="12"
-                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-        </DockPanel>
+        <Button DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,16,0,0"
+                Content="Done" MinWidth="88" MinHeight="32" Click="Done" />
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel>
                 <TextBlock Style="{StaticResource Heading}" Text="Microphone" />
@@ -104,10 +101,11 @@
                 <Border Style="{StaticResource Group}">
                     <StackPanel>
                         <StackPanel Margin="14,11">
-                            <TextBlock Text="Tray icon" FontWeight="SemiBold" />
-                            <UniformGrid Columns="2" Margin="0,4,0,0">
+                            <TextBlock Text="Tray icons" FontWeight="SemiBold" />
+                            <UniformGrid Columns="3" Margin="0,4,0,0">
                                 <RadioButton x:Name="Speaker" Content="Speaker" GroupName="TrayIcon" />
                                 <RadioButton x:Name="Microphone" Content="Microphone" GroupName="TrayIcon" />
+                                <RadioButton x:Name="Both" Content="Both" GroupName="TrayIcon" />
                             </UniformGrid>
                             <TextBlock x:Name="TrayAction" FontSize="12" TextWrapping="Wrap"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />

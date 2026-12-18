@@ -7,6 +7,7 @@ IDI_MIC_ACTIVE ICON "ui/native/icons/active.ico"
 IDI_MIC_ACTIVE_MUTED ICON "ui/native/icons/active-muted.ico"
 IDI_MIC_UNKNOWN ICON "ui/native/icons/unknown.ico"
 IDI_MIC_UNKNOWN_MUTED ICON "ui/native/icons/unknown-muted.ico"
+IDI_SPEAKER_BALANCE ICON "ui/native/icons/speaker.ico"
 1 24 "app.manifest"
 
 1 VERSIONINFO
