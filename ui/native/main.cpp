@@ -879,8 +879,20 @@ bool ApplyTrayIcons(TrayIcons icons) {
     return ShowMicrophone(true) && speaker;
 }
 
+constexpr bool ShowMuteOutline(bool enabled, Capture capture, int mute) {
+    return enabled && capture == Capture::Active && mute == 1;
+}
+
+static_assert(ShowMuteOutline(true, Capture::Active, 1));
+static_assert(!ShowMuteOutline(true, Capture::Idle, 1));
+static_assert(!ShowMuteOutline(true, Capture::Unknown, 1));
+static_assert(!ShowMuteOutline(true, Capture::Active, 0));
+static_assert(!ShowMuteOutline(true, Capture::Active, -1));
+static_assert(!ShowMuteOutline(false, Capture::Active, 1));
+
 void RefreshMuteOutline(bool rebuild = false) {
-    if (!MuteOutline::Update(g_nativeModule, g_settings.tray.muteOutline && g_micState == 1, rebuild))
+    const bool visible = ShowMuteOutline(g_settings.tray.muteOutline, g_capture, g_micState);
+    if (!MuteOutline::Update(g_nativeModule, visible, rebuild))
         MessageBoxW(g_microphone.data.hWnd, L"Windows could not display the mute outline.",
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
 }

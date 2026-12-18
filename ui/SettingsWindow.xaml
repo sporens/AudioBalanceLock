@@ -128,8 +128,8 @@
                             </StackPanel>
                         </StackPanel>
                         <Separator />
-                        <CheckBox x:Name="MuteOutline" Content="Red screen outline when muted"
-                                  Tag="Show a thin red border on each display while muted." />
+                        <CheckBox x:Name="MuteOutline" Content="Red outline during muted recording"
+                                  Tag="Show a red border on each display only while an app is using a muted microphone." />
                         <Separator />
                         <CheckBox x:Name="MicOverlay" Content="Red mic overlay (experimental)"
                                   Tag="Show a red microphone over the Windows 11 privacy icon during capture." />
