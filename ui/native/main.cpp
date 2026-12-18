@@ -86,6 +86,7 @@ TrayEntry g_speaker, g_microphone;
 bool g_menuFromMic = false;
 Capture g_capture = Capture::Unknown;
 int g_micState = -1;
+UINT g_micBinding = 0;
 bool g_micDecorated = false;
 UINT g_taskbarCreated = 0;
 
@@ -996,7 +997,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         break;
     }
     case TrayCommand::ToggleMicMute:
-        if (g_micState >= 0) AudioMonitor::SetMicMute(g_micState == 0);
+        if (g_micState >= 0) AudioMonitor::SetMicMute(g_micState == 0, g_micBinding);
         else MessageBoxW(hwnd, L"The default microphone is unavailable.",
                          L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
@@ -1079,6 +1080,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RefreshAudioEndpoint(hwnd);
         return 0;
     }
+    if (msg == AudioMonitor::MonitorStopped) {
+        g_micBinding = 0;
+        UpdateMicState(Capture::Unknown, -1);
+        g_micChanged();
+        MessageBoxW(hwnd, L"Audio monitoring stopped. The microphone mute lock is unavailable. Restart Audio Balance Lock.",
+                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        return 0;
+    }
     if (msg == AudioMonitor::MuteWatchFailed) {
         MessageBoxW(hwnd, L"Windows microphone notifications are unavailable. The mute lock may miss changes.",
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING | MB_TOPMOST);
@@ -1093,9 +1102,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     if (msg == AudioMonitor::MicChangedMessage) {
-        const auto capture = static_cast<Capture>(wParam);
-        const int mute = static_cast<int>(lParam);
-        UpdateMicState(capture, mute);
+        g_micBinding = static_cast<UINT>(wParam);
+        UpdateMicState(AudioMonitor::StatusCapture(lParam), AudioMonitor::StatusMute(lParam));
         g_micChanged();
         return 0;
     }

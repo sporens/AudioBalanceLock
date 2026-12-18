@@ -1,0 +1,57 @@
+using System;
+using System.Runtime.InteropServices;
+
+namespace AudioBalanceLock;
+
+// Only the test project sees this implementation. Rendering never touches real
+// endpoints, hooks, sign-in preferences, or the user's configuration.
+internal static class NativeTray
+{
+    internal static bool Rear;
+    internal static bool Muted;
+    internal static TrayOptions Options = TrayOptions.SpeakerIcon | TrayOptions.MicrophoneIcon |
+        TrayOptions.Notify | TrayOptions.UnmutePrompts | TrayOptions.AutoMute;
+    internal static ShortcutResult ShortcutResult;
+    private static nint deviceName;
+
+    internal static int GetMicMute() => Muted ? 1 : 0;
+    internal static TrayOptions GetTrayOptions() => Options;
+    internal static void FocusTrayIcon() { }
+    internal static void ExecuteTrayCommand(nint owner, TrayCommand command, int x, int y)
+    {
+        if (command == TrayCommand.ToggleUnmutePrompts) Options ^= TrayOptions.UnmutePrompts;
+        else throw new InvalidOperationException($"Unexpected command {command}");
+    }
+
+    internal static bool GetMuteShortcut(out uint modifiers, out uint key)
+    {
+        modifiers = 3;
+        key = 'M';
+        return true;
+    }
+
+    internal static ShortcutResult SetMuteShortcut(uint modifiers, uint key) => ShortcutResult;
+    internal static int MicPromptProcesses(uint token, uint[] ids, int capacity) => 0;
+    internal static uint PendingMicPrompt() => 0;
+    internal static int BeginBalanceEdit() => 0;
+    internal static int BalanceDeviceCount() => 1;
+    internal static nint BalanceDeviceName(int index) =>
+        deviceName = Marshal.StringToCoTaskMemUni(Rear ? "Speakers (Surround)" : "Windows default output");
+    internal static void EndBalanceEdit()
+    {
+        Marshal.FreeCoTaskMem(deviceName);
+        deviceName = 0;
+    }
+    internal static bool ReadBalanceDevice(int index, out int front, out int rear, out int fade)
+    {
+        front = Rear ? 18 : -25;
+        rear = Rear ? -32 : 101;
+        fade = Rear ? 12 : 0;
+        return true;
+    }
+    internal static bool IsBalanceTrayIconPoint(int x, int y) => false;
+    internal static void PreviewBalanceDevice(int index, int front, int rear, int fade) =>
+        throw new InvalidOperationException("Loading controls must not write to a device.");
+    internal static ApplyBalanceResult ApplyBalanceDevice(nint owner, int index, int front, int rear, int fade) =>
+        throw new InvalidOperationException("Unexpected balance write.");
+}

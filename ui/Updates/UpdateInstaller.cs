@@ -88,6 +88,7 @@ internal static class UpdateInstaller
         if (!string.Equals(Environment.ProcessPath, helper, StringComparison.OrdinalIgnoreCase))
             return 1;
 
+        string? originalHash = null;
         bool parentExited = false;
         bool backedUp = false;
         bool replaced = false;
@@ -97,20 +98,20 @@ internal static class UpdateInstaller
         {
             WaitForParent(parentId);
             parentExited = true;
-            if (!HashMatches(staged, args[4])) throw new InvalidDataException("The staged release checksum did not match.");
             using var ownExecutable = File.OpenRead(helper);
-            string originalHash = Convert.ToHexString(SHA256.HashData(ownExecutable));
+            originalHash = Convert.ToHexString(SHA256.HashData(ownExecutable));
             try { ownsLock = installLock.WaitOne(30000); }
             catch (AbandonedMutexException) { ownsLock = true; }
             if (!ownsLock) throw new TimeoutException("Another update is still in progress.");
             if (!HashMatches(target, originalHash))
                 throw new InvalidDataException("The original executable changed while the update was being prepared.");
+            if (!HashMatches(staged, args[4])) throw new InvalidDataException("The staged release checksum did not match.");
             File.Copy(target, backup);
             backedUp = true;
             // Both paths are in the same directory. Rename the verified file over the original.
             File.Move(staged, target, overwrite: true);
             replaced = true;
-            StartInstalled(target, token);
+            StartInstalled(target, token, args[4]);
             KeepPreviousVersion(backup, target + ".previous");
             return 0;
         }
@@ -137,9 +138,9 @@ internal static class UpdateInstaller
                 ownsLock = false;
             }
             UpdateInteraction.ShowError(message);
-            if (parentExited && File.Exists(target))
+            if (parentExited && originalHash != null && File.Exists(target))
             {
-                try { StartInstalled(target, token); }
+                try { StartInstalled(target, token, originalHash); }
                 catch (Exception recoveryError)
                 {
                     UpdateInteraction.ShowError($"Could not reopen Audio Balance Lock.\n\n{recoveryError.Message}");
@@ -166,12 +167,32 @@ internal static class UpdateInstaller
         }
     }
 
-    private static void StartInstalled(string target, string token)
+    internal static FileStream OpenVerifiedExecutable(string path, string expectedHash)
+    {
+        var executable = File.OpenRead(path);
+        try
+        {
+            string actual = Convert.ToHexString(SHA256.HashData(executable));
+            if (!actual.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The executable changed before launch.");
+            return executable;
+        }
+        catch
+        {
+            executable.Dispose();
+            throw;
+        }
+    }
+
+    private static void StartInstalled(string target, string token, string expectedHash)
     {
         using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyEventName(token));
         var launch = new ProcessStartInfo(target);
         launch.ArgumentList.Add(CleanupArgument);
         launch.ArgumentList.Add(token);
+        // Verify the final path, including on recovery. Hold a read-only share
+        // until Windows has opened the executable so it cannot be swapped mid-launch.
+        using var executable = OpenVerifiedExecutable(target, expectedHash);
         using var process = Process.Start(launch) ?? throw new InvalidOperationException("The updated executable could not start.");
         var wait = Stopwatch.StartNew();
         while (wait.Elapsed < TimeSpan.FromSeconds(10))

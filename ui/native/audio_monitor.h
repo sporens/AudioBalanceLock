@@ -5,15 +5,21 @@
 enum class Capture { Unknown, Idle, Active };
 
 namespace AudioMonitor {
-// The message carries Capture in wParam and mute (-1, 0, 1) in lParam.
+// wParam identifies the input binding. lParam packs capture and mute + 1.
+constexpr LPARAM MicStatus(Capture capture, int mute) {
+    return static_cast<LPARAM>(capture) | ((mute + 1) << 8);
+}
+constexpr Capture StatusCapture(LPARAM status) { return static_cast<Capture>(status & 0xff); }
+constexpr int StatusMute(LPARAM status) { return static_cast<int>(status >> 8) - 1; }
 constexpr UINT MicChangedMessage = WM_APP + 5;
 constexpr UINT PlaybackChanged = WM_APP + 6;
 constexpr UINT MuteFailed = WM_APP + 7;
 constexpr UINT MuteWatchFailed = WM_APP + 8;
+constexpr UINT MonitorStopped = WM_APP + 9;
 bool Start(HWND window, const std::wstring& output, bool panWindows);
 UINT PendingPrompt();
 int PromptProcesses(UINT token, DWORD* ids, int capacity);
-void SetMicMute(bool muted);
+void SetMicMute(bool muted, UINT binding);
 void AcceptPrompt(UINT token);
 void SetAutoMute(bool enabled);
 void SetUnmutePrompts(bool enabled);

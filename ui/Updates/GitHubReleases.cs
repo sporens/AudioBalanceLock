@@ -59,7 +59,7 @@ internal static class GitHubReleases
         return SelectUpdate(release.RootElement, AppInfo.Version, AssetName);
     }
 
-    private static Release? SelectUpdate(JsonElement release, Version current, string assetName)
+    internal static Release? SelectUpdate(JsonElement release, Version current, string assetName)
     {
         string? tag = release.GetProperty("tag_name").GetString();
         if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean() ||
@@ -113,7 +113,7 @@ internal static class GitHubReleases
         if (remaining != 0) throw new InvalidDataException("The release download was incomplete.");
     }
 
-    private static string ReadChecksum(string checksums, string assetName)
+    internal static string ReadChecksum(string checksums, string assetName)
     {
         using var reader = new StringReader(checksums);
         string? line;

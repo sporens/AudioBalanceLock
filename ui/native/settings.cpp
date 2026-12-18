@@ -5,18 +5,31 @@
 #include <cerrno>
 #include <cstdio>
 #include <cwchar>
+#include <sstream>
 
 namespace {
 
-bool ReadPanStrength(FILE* file, int& strength) {
-    wchar_t token[64]{};
-    if (fwscanf(file, L" windowPanStrength=%63ls", token) != 1) return false;
-
-    wchar_t* end = nullptr;
-    const long value = std::wcstol(token, &end, 10);
-    if (end == token || *end != L'\0' || value < 0 || value > 100) return false;
-    strength = static_cast<int>(value);
-    return true;
+// Parse each named option independently so a missing, unknown, or malformed
+// line cannot swallow the preferences that follow it.
+void ReadOption(const std::wstring& line, Settings& settings) {
+    const auto separator = line.find(L'=');
+    if (separator == std::wstring::npos) return;
+    const auto name = line.substr(0, separator);
+    std::wistringstream value(line.substr(separator + 1));
+    int first = 0;
+    if (!(value >> first)) return;
+    int second = 0;
+    if (name == L"muteShortcut" && !(value >> second)) return;
+    wchar_t extra;
+    if (value >> extra) return;
+    if (name == L"windowPanStrength" && first >= 0 && first <= 100)
+        settings.windowPanStrength = first;
+    else if (name == L"unmutePrompts" && (first == 0 || first == 1))
+        settings.tray.unmutePrompts = first != 0;
+    else if (name == L"muteShortcut" && first >= 0 && first <= 7 && second >= 0 && second <= 255) {
+        settings.tray.muteModifiers = static_cast<unsigned>(first);
+        settings.tray.muteKey = static_cast<unsigned>(second);
+    }
 }
 
 }
@@ -26,13 +39,19 @@ Settings LoadSettings(const std::filesystem::path& path) {
     FILE* file = _wfopen(path.c_str(), L"r");
     bool writeDefault = !file && errno == ENOENT;
     if (file) {
+        wchar_t line[2048]{};
+        if (!fgetws(line, 2048, file)) {
+            fclose(file);
+            return settings;
+        }
         wchar_t deviceId[1024]{};
         float left = 0.0f, right = 0.0f;
         int icons = 1, notifyOnRestore = 1, panWindows = 0, micRing = 0, autoMute = 0;
         int rearBalance = NoRearBalance, fade = 0;
         // Older bal.txt files can end after any of the optional fields on the first line.
-        const int fields = fwscanf(file, L"%1023ls %f %f %d %d %d %d %d %d %d", deviceId, &left, &right,
-                                   &icons, &notifyOnRestore, &rearBalance, &fade, &panWindows, &micRing, &autoMute);
+        int showMic = 1;
+        const int fields = swscanf(line, L"%1023ls %f %f %d %d %d %d %d %d %d %d", deviceId, &left, &right,
+                                   &icons, &notifyOnRestore, &rearBalance, &fade, &panWindows, &micRing, &autoMute, &showMic);
         const bool validOutput = fields >= 3 && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f;
         if (validOutput) {
             settings.output.deviceId = deviceId;
@@ -48,21 +67,15 @@ Settings LoadSettings(const std::filesystem::path& path) {
         if (fields >= 10) settings.tray.autoMute = autoMute == 1;
 
         // Import the development build with a separate microphone visibility field.
-        int showMic = 1;
-        if (fields == 10 && fwscanf(file, L" %d", &showMic) == 1 && !showMic)
-            settings.tray.icons = TrayIcons::Speaker;
+        if (fields == 11 && !showMic) settings.tray.icons = TrayIcons::Speaker;
 
-        // Only rewrite a readable legacy file if its original output settings parsed.
-        const bool hasPanStrength = ReadPanStrength(file, settings.windowPanStrength);
-        int prompts = 1;
-        if (fwscanf(file, L" unmutePrompts=%d", &prompts) == 1)
-            settings.tray.unmutePrompts = prompts != 0;
-        unsigned modifiers = 0, key = 0;
-        if (fwscanf(file, L" muteShortcut=%u %u", &modifiers, &key) == 2) {
-            settings.tray.muteModifiers = modifiers;
-            settings.tray.muteKey = key;
+        // Migrate first-line-only files. Do not overwrite manually edited options on load.
+        bool hasOptions = false;
+        while (fgetws(line, 2048, file)) {
+            hasOptions = true;
+            ReadOption(line, settings);
         }
-        writeDefault = validOutput && !hasPanStrength;
+        writeDefault = validOutput && !hasOptions && !ferror(file);
         fclose(file);
     }
     if (writeDefault) SaveSettings(path, settings);

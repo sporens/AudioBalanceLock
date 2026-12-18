@@ -15,3 +15,6 @@
 
 /ui/bin/
 /ui/obj/
+
+/tests/Views/bin/
+/tests/Views/obj/

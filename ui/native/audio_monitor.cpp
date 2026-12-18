@@ -5,6 +5,7 @@
 #include <audiopolicy.h>
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <mutex>
 #include <new>
 #include <vector>
@@ -118,7 +119,9 @@ Listener* listener = nullptr;
 HANDLE thread = nullptr;
 HANDLE muteCommand = nullptr;
 HANDLE autoMuteChanged = nullptr;
-std::atomic<int> requestedMute{-1};
+// Zero is a mute command. Unmute carries the exact input binding seen by the tray.
+constexpr UINT NoCommand = UINT_MAX;
+std::atomic<UINT> requestedMute{NoCommand};
 std::atomic<UINT> pendingPrompt{0};
 std::atomic<UINT> acceptedPrompt{0};
 std::mutex promptLock;
@@ -308,12 +311,23 @@ struct Endpoint {
     }
 };
 
-void Watch(HWND window, Listener& events) {
+constexpr bool AllowUnmute(UINT request, UINT binding, int actual, bool mutedSinceRequest) {
+    return request == binding && binding != 0 && binding != NoCommand && actual == 1 && !mutedSinceRequest;
+}
+
+static_assert(AllowUnmute(3, 3, 1, false));
+static_assert(!AllowUnmute(3, 4, 1, false)); // Switched while the command was queued.
+static_assert(!AllowUnmute(3, 3, -1, false));
+static_assert(!AllowUnmute(3, 3, 1, true));
+static_assert(StatusMute(MicStatus(Capture::Unknown, -1)) == -1);
+static_assert(StatusCapture(MicStatus(Capture::Active, 1)) == Capture::Active);
+
+bool Watch(HWND window, Listener& events) {
     IMMDeviceEnumerator* raw = nullptr;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                IID_PPV_ARGS(&raw)))) return;
+                                IID_PPV_ARGS(&raw)))) return false;
     ComPtr<IMMDeviceEnumerator> devices(raw);
-    if (FAILED(devices->RegisterEndpointNotificationCallback(&events))) return;
+    if (FAILED(devices->RegisterEndpointNotificationCallback(&events))) return false;
 
     std::unique_ptr<Endpoint> mic, playback;
     // One worker sleeps until a device, mute or session notification arrives.
@@ -323,6 +337,7 @@ void Watch(HWND window, Listener& events) {
     };
     int previousMute = -1;
     Capture previousCapture = Capture::Unknown;
+    UINT binding = 0;
     UINT sequence = 0;
     ULONGLONG lastAttempt = 0;
     MasterMute master{autoMute.load() ? 1 : -1};
@@ -335,6 +350,7 @@ void Watch(HWND window, Listener& events) {
         if (wake == DevicesChanged || wake == MicLost) {
             // A newly bound endpoint starts with a fresh baseline, never an idle edge.
             pendingPrompt = 0;
+            binding = binding == NoCommand - 1 ? 1 : binding + 1;
             previousCapture = Capture::Unknown;
             if (mic && mic->events.externalMute.exchange(false)) master.target = 1;
             mic = std::make_unique<Endpoint>(*devices);
@@ -342,7 +358,12 @@ void Watch(HWND window, Listener& events) {
                 PostMessageW(window, MuteWatchFailed, 0, 0);
             warnedSubscription = mic->volume && !mic->volumeSubscribed;
         }
-        if (wake == AutoMuteChanged && autoMute.load()) master.target = 1;
+        if (wake == AutoMuteChanged && autoMute.load()) {
+            master.target = 1;
+            pendingPrompt = 0;
+            UINT stale = binding;
+            requestedMute.compare_exchange_strong(stale, NoCommand);
+        }
         if (wake == DevicesChanged || wake == MicLost || wake == MicChanged ||
             wake == AutoMuteChanged || wake == Command) {
             const auto capture = mic->RefreshSessions();
@@ -365,12 +386,12 @@ void Watch(HWND window, Listener& events) {
             master.Observe(mute, switched, outsideMute, idleMute);
             // Invalidate consent on a capture boundary, but not on repeated
             // attempts that are about to be corrected on this same endpoint.
-            if (capture != previousCapture || mute < 0) pendingPrompt = 0;
+            if (capture != previousCapture || mute < 0 || outsideMute) pendingPrompt = 0;
             if (wake == Command) {
-                const int request = requestedMute.exchange(-1);
+                const UINT request = requestedMute.exchange(NoCommand);
                 UINT answer = acceptedPrompt.exchange(0);
-                if (request >= 0 && (request == 1 || mute >= 0)) {
-                    master.target = request;
+                if (request == 0 || AllowUnmute(request, binding, mute, idleMute || outsideMute)) {
+                    master.target = request == 0 ? 1 : 0;
                     pendingPrompt = 0;
                 } else if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
                     // The same input and capture state are still selected.
@@ -413,7 +434,7 @@ void Watch(HWND window, Listener& events) {
                 oldPrompt != pendingPrompt.load()) {
                 previousCapture = capture;
                 previousMute = mute;
-                PostMessageW(window, MicChangedMessage, static_cast<WPARAM>(capture), mute);
+                PostMessageW(window, MicChangedMessage, binding, MicStatus(capture, mute));
             }
         }
         if (wake == DevicesChanged || wake == OutputChanged || wake == OutputLost) {
@@ -438,14 +459,20 @@ void Watch(HWND window, Listener& events) {
         wake = WaitForMultipleObjects(playback ? ARRAYSIZE(signals) : SessionsChanged, signals, FALSE, INFINITE);
     }
     devices->UnregisterEndpointNotificationCallback(&events);
+    return wake == StopWorker;
 }
 
 DWORD WINAPI Run(void* window) {
+    bool stopped = false;
     if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
-        Watch(static_cast<HWND>(window), *listener);
+        stopped = Watch(static_cast<HWND>(window), *listener);
         CoUninitialize();
     }
-    return 0;
+    if (!stopped) {
+        pendingPrompt = 0;
+        PostMessageW(static_cast<HWND>(window), MonitorStopped, 0, 0);
+    }
+    return stopped ? 0 : 1;
 }
 }
 
@@ -461,9 +488,9 @@ int PromptProcesses(UINT token, DWORD* ids, int capacity) {
     return count;
 }
 
-void SetMicMute(bool muted) {
-    if (!muteCommand) return;
-    requestedMute = muted;
+void SetMicMute(bool muted, UINT binding) {
+    if (!muteCommand || !binding) return;
+    requestedMute = muted ? 0 : binding;
     SetEvent(muteCommand);
 }
 

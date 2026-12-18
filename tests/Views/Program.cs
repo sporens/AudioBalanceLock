@@ -1,0 +1,96 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace AudioBalanceLock;
+
+internal static partial class Program
+{
+    static partial void CheckUpdates();
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Startup += async (_, _) =>
+        {
+            try
+            {
+                CheckUpdates();
+                if (args.Length == 1) Directory.CreateDirectory(args[0]);
+                foreach (bool dark in new[] { false, true })
+                {
+#pragma warning disable WPF0001
+                    app.ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
+#pragma warning restore WPF0001
+                    NativeTray.Muted = NativeTray.Rear = dark;
+                    var settings = new SettingsWindow(0, () => { });
+                    var menu = new TrayMenuWindow(0, 0, 0, () => { }, () => { });
+                    var balance = new BalanceWindow(0);
+                    var prompt = new MicPrompt(dark ? 0x80000001u : 1u, () => { });
+                    foreach (var (name, window) in new (string, Window)[] {
+                        ("balance", balance), ("tray", menu), ("settings", settings), ("prompt", prompt) })
+                    {
+                        window.WindowStartupLocation = WindowStartupLocation.Manual;
+                        window.Left = window.Top = -4000;
+                        window.ShowActivated = false;
+                        window.Show();
+                        await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+                        if (args.Length == 1)
+                            Capture(window, Path.Combine(args[0], $"{name}-{(dark ? "dark" : "light")}.png"));
+                        if (window == settings) CheckSettings(settings);
+                        if (window == menu && menu.Commands.Items.Count != 7) throw new Exception("Tray command count");
+                        if (window == balance && balance.RearControls.IsVisible != dark) throw new Exception("Rear controls");
+                        if (window == prompt && (prompt.Attempt.Text.Length > 0) != dark) throw new Exception("Prompt reason");
+                        window.Close();
+                    }
+                }
+                Console.WriteLine("Light and dark view checks passed.");
+                app.Shutdown(0);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                app.Shutdown(1);
+            }
+        };
+        return app.Run();
+    }
+
+    private static void CheckSettings(SettingsWindow settings)
+    {
+        if (settings.Both.IsChecked != true || settings.UnmutePrompts.IsChecked != true)
+            throw new Exception("Failed to read tray preferences.");
+        settings.UnmutePrompts.IsChecked = false;
+        if (NativeTray.Options.HasFlag(TrayOptions.UnmutePrompts)) throw new Exception("Toggle was not saved.");
+        settings.UnmutePrompts.IsChecked = true;
+        settings.EditShortcut.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (settings.Modifiers.SelectedValue is not 3u || settings.ShortcutKey.SelectedValue is not 77u)
+            throw new Exception("Unexpected shortcut.");
+        NativeTray.ShortcutResult = ShortcutResult.Unavailable;
+        settings.SaveShortcutButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!settings.ShortcutError.IsVisible || !settings.ShortcutEditor.IsVisible)
+            throw new Exception("Shortcut conflict not shown.");
+        NativeTray.ShortcutResult = ShortcutResult.Success;
+        settings.SaveShortcutButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (settings.ShortcutEditor.IsVisible) throw new Exception("Shortcut editor did not close.");
+    }
+
+    private static void Capture(Window window, string path)
+    {
+        // Capture only WPF's client area, excluding native frames and desktop content.
+        var root = (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
+        var size = root.RenderSize;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(size.Width * 2),
+            (int)Math.Ceiling(size.Height * 2), 192, 192, PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(path);
+        encoder.Save(file);
+    }
+}

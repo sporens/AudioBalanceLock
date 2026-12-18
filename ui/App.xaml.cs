@@ -188,11 +188,21 @@ public partial class App : Application
             return;
         }
 
-        var window = new SettingsWindow(owner, ApplyMicRingSetting);
-        new WindowInteropHelper(window).Owner = owner;
-        window.Closed += (_, _) => settingsWindow = null;
-        settingsWindow = window;
-        window.Show();
+        try
+        {
+            var window = new SettingsWindow(owner, ApplyMicRingSetting);
+            new WindowInteropHelper(window).Owner = owner;
+            window.Closed += (_, _) => settingsWindow = null;
+            settingsWindow = window;
+            window.Show();
+        }
+        catch (Exception error)
+        {
+            settingsWindow = null;
+            Trace.TraceError("Could not open Settings: {0}", error);
+            MessageBox.Show("Could not open Settings.", "Audio Balance Lock",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void ShowAbout(nint owner)

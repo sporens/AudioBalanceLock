@@ -120,7 +120,7 @@
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
                                     <Button x:Name="DisableShortcut" Click="RemoveShortcut" Content="Turn off" />
                                     <Button Click="CancelShortcut" Content="Cancel" Margin="8,0" />
-                                    <Button Click="SaveShortcut" Content="Save" />
+                                    <Button x:Name="SaveShortcutButton" Click="SaveShortcut" Content="Save" />
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>

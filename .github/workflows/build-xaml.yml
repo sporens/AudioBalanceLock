@@ -6,6 +6,7 @@ on:
     tags: ['v*']
     paths:
       - 'ui/**'
+      - 'tests/**'
       - 'app.rc'
       - 'app.ico'
       - 'app-resource.h'
@@ -15,6 +16,7 @@ on:
     branches: [main]
     paths:
       - 'ui/**'
+      - 'tests/**'
       - 'app.rc'
       - 'app.ico'
       - 'app-resource.h'
@@ -64,6 +66,11 @@ jobs:
               throw 'LLVM-MinGW toolchain was not extracted at the expected path.'
           }
           "LLVM_MINGW_BIN=$toolchain" >> $env:GITHUB_ENV
+
+      - name: Run settings and WPF regression tests
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./tests/run.ps1 -ToolchainDirectory $env:LLVM_MINGW_BIN
 
       - name: Build and verify both single-file editions
         shell: pwsh
