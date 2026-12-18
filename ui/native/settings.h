@@ -18,6 +18,7 @@ struct TrayPreferences {
     bool showIcon = true;
     bool notifyOnRestore = true;
     bool panWindows = false;
+    bool micRing = false;
 };
 
 struct Settings {

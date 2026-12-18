@@ -39,6 +39,8 @@ public partial class TrayMenuWindow : Window
             entries.Add(Setting(TrayCommand.ToggleMicMute, "Mute microphone", micMute != 0));
         else
             entries.Add(new MenuEntry(() => { }, "Microphone unavailable", "", Available: false));
+        entries.Add(Setting(TrayCommand.ToggleMicRing, "Mic ring (experimental)",
+            options.HasFlag(TrayOptions.MicRing)));
         entries.Add(new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true));
         entries.Add(Command(TrayCommand.Exit, "Exit", "\uE8BB"));
         Commands.ItemsSource = entries;
@@ -51,6 +53,7 @@ public partial class TrayMenuWindow : Window
         bool startsGroup = false, bool? enabled = null) => new(() =>
         {
             NativeTray.ExecuteTrayCommand(owner, command, x, y);
+            if (command == TrayCommand.ToggleMicRing) ((App)Application.Current).ApplyMicRingSetting();
             if (command is not (TrayCommand.Configure or TrayCommand.Exit))
                 NativeTray.FocusTrayIcon();
         }, label, icon, startsGroup, enabled);

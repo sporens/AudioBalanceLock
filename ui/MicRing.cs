@@ -19,11 +19,12 @@ internal sealed class MicRing : Window
     {
         X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.Red, StrokeThickness = 3
     };
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     private bool querying;
     private long lastMatch;
     private Rect target;
 
-    private MicRing()
+    internal MicRing()
     {
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -41,15 +42,20 @@ internal sealed class MicRing : Window
         grid.Width = grid.Height = 28;
         MouseLeftButtonUp += (_, _) => ClickRing(false);
         MouseRightButtonUp += (_, _) => ClickRing(true);
+        timer.Tick += (_, _) => UpdateRing();
+        Closed += (_, _) => timer.Stop();
     }
 
-    internal static void Start(Application app)
+    internal void Start()
     {
-        var ring = new MicRing();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        timer.Tick += (_, _) => ring.UpdateRing();
-        app.Exit += (_, _) => timer.Stop();
         timer.Start();
+        UpdateRing();
+    }
+
+    internal void Stop()
+    {
+        timer.Stop();
+        RestoreIcon();
     }
 
     private void ClickRing(bool menu)
@@ -78,7 +84,7 @@ internal sealed class MicRing : Window
             // UI Automation can block on Explorer. Never query it on the tray thread.
             long started = Environment.TickCount64;
             Rect bounds = await Task.Run(FindMicButton);
-            if (Dispatcher.HasShutdownStarted) return;
+            if (!timer.IsEnabled || Dispatcher.HasShutdownStarted) return;
             int mute = NativeTray.ActiveMicMute();
             if (bounds.IsEmpty || mute < 0 || Environment.TickCount64 - started > 1200)
             {

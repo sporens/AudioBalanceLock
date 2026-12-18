@@ -9,6 +9,7 @@ namespace AudioBalanceLock;
 
 public partial class App : Application
 {
+    private MicRing? micRing;
     private BalanceWindow? balanceWindow;
     private BalanceNotice? restoreNotice;
     private BalanceNotice? moveNotice;
@@ -23,12 +24,19 @@ public partial class App : Application
         var app = new App();
         app.InitializeComponent();
         bool startup = args.Length == 1 && args[0].Equals("--startup", StringComparison.OrdinalIgnoreCase);
-        if (Array.Exists(args, arg => arg.Equals("--mic-ring", StringComparison.OrdinalIgnoreCase)))
-            app.Startup += (_, _) => MicRing.Start(app);
+        app.Startup += (_, _) => app.ApplyMicRingSetting();
         int result = NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
             app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice);
         // The tray has finished cleaning up and released the single-instance mutex.
         return result == 0 && app.restartRequested ? Relaunch() : result;
+    }
+
+    internal void ApplyMicRingSetting()
+    {
+        if (NativeTray.GetTrayOptions().HasFlag(TrayOptions.MicRing))
+            (micRing ??= new MicRing()).Start();
+        else
+            micRing?.Stop();
     }
 
     private void RequestShutdown() => Dispatcher.BeginInvoke(new Action(() => Shutdown()));

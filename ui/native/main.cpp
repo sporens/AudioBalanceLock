@@ -615,12 +615,14 @@ enum class TrayCommand : UINT {
     ToggleStartup = 7,
     ToggleWindowBalance = 8,
     ToggleMicMute = 9,
+    ToggleMicRing = 10,
 };
 
 constexpr UINT kShowIconOption = 1;
 constexpr UINT kNotifyOption = 2;
 constexpr UINT kStartupOption = 4;
 constexpr UINT kPanWindowsOption = 8;
+constexpr UINT kMicRingOption = 16;
 
 // Pin every value so a reordering here fails the build instead of the app.
 static_assert(static_cast<int>(CommitResult::Success) == 0);
@@ -638,6 +640,8 @@ static_assert(kShowIconOption == 1);
 static_assert(kNotifyOption == 2);
 static_assert(kStartupOption == 4);
 static_assert(kPanWindowsOption == 8);
+static_assert(kMicRingOption == 16);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleMicRing) == 10);
 
 CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position, int rearBalance, int fade) {
     if (!device || !PrepareBalancePreview(*device))
@@ -804,7 +808,8 @@ void ShowTrayMenu(HWND hwnd) {
 BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.showIcon ? kShowIconOption : 0u) | (tray.notifyOnRestore ? kNotifyOption : 0u)
-        | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u);
+        | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u)
+        | (tray.micRing ? kMicRingOption : 0u);
 }
 
 BALANCE_EXPORT int GetMicMute() {
@@ -937,6 +942,14 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             RefreshAudioEndpoint(hwnd);
         else
             WindowBalance::Stop();
+        break;
+    }
+    case TrayCommand::ToggleMicRing: {
+        auto preferences = g_settings.tray;
+        preferences.micRing = !preferences.micRing;
+        if (!SaveTrayPreferences(preferences))
+            MessageBoxW(hwnd, L"Could not save the microphone ring setting. Check write access to the app folder.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     }
     case TrayCommand::ToggleMicMute: {
