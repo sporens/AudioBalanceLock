@@ -23,6 +23,7 @@ struct TrayPreferences {
     bool panWindows = false;
     bool micRing = false;
     bool autoMute = false;
+    bool unmutePrompts = true;
 };
 
 struct Settings {

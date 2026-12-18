@@ -14,6 +14,7 @@ public partial class SettingsWindow : Window
         var settings = new (CheckBox Control, TrayOptions Flag, TrayCommand Command)[]
         {
             (AutoMute, TrayOptions.AutoMute, TrayCommand.ToggleAutoMute),
+            (UnmutePrompts, TrayOptions.UnmutePrompts, TrayCommand.ToggleUnmutePrompts),
             (MicOverlay, TrayOptions.MicRing, TrayCommand.ToggleMicRing),
             (PanWindows, TrayOptions.PanWindows, TrayCommand.ToggleWindowBalance),
             (Notify, TrayOptions.Notify, TrayCommand.ToggleNotifications),

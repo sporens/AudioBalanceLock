@@ -122,6 +122,7 @@ std::atomic<int> requestedMute{-1};
 std::atomic<UINT> pendingPrompt{0};
 std::atomic<UINT> acceptedPrompt{0};
 std::mutex promptLock;
+std::atomic<bool> promptsEnabled{true};
 std::vector<DWORD> promptProcesses;
 std::mutex configLock;
 std::wstring selectedOutput;
@@ -391,19 +392,21 @@ void Watch(HWND window, Listener& events) {
             }
             if (mute == master.target) failedTarget = -1;
             if (mute != 1) pendingPrompt = 0;
-            if (master.target != 1) lastAttempt = 0;
+            if (master.target != 1 || !promptsEnabled) lastAttempt = 0;
             bool askAttempt = false;
-            if (attempt && master.target == 1) {
+            if (attempt && master.target == 1 && promptsEnabled) {
                 const auto now = GetTickCount64();
                 askAttempt = AskAfterAttempt(now, lastAttempt, mute, idleMute);
                 lastAttempt = now;
             }
-            if (master.target == 1 && (askAttempt || ShouldAsk(previousCapture, capture, mute))) {
+            if (promptsEnabled && master.target == 1 && (askAttempt || ShouldAsk(previousCapture, capture, mute))) {
                 auto ids = mic->ActiveProcesses();
                 std::lock_guard<std::mutex> guard(promptLock);
-                promptProcesses = std::move(ids);
-                sequence = sequence == UnmuteAttempt - 1 ? 1 : sequence + 1;
-                pendingPrompt = sequence | (askAttempt ? UnmuteAttempt : 0u);
+                if (promptsEnabled) {
+                    promptProcesses = std::move(ids);
+                    sequence = sequence == UnmuteAttempt - 1 ? 1 : sequence + 1;
+                    pendingPrompt = sequence | (askAttempt ? UnmuteAttempt : 0u);
+                }
             }
             // A corrected unmute can leave the displayed mute state unchanged.
             if (wake != MicChanged || capture != previousCapture || mute != previousMute ||
@@ -468,6 +471,16 @@ void AcceptPrompt(UINT token) {
     if (!token || !muteCommand || token != pendingPrompt.load()) return;
     acceptedPrompt = token;
     SetEvent(muteCommand);
+}
+
+void SetUnmutePrompts(bool enabled) {
+    std::lock_guard<std::mutex> guard(promptLock);
+    promptsEnabled = enabled;
+    if (!enabled) {
+        pendingPrompt = 0;
+        acceptedPrompt = 0;
+        promptProcesses.clear();
+    }
 }
 
 void SetAutoMute(bool enabled) {

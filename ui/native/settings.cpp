@@ -54,6 +54,9 @@ Settings LoadSettings(const std::filesystem::path& path) {
 
         // Only rewrite a readable legacy file if its original output settings parsed.
         const bool hasPanStrength = ReadPanStrength(file, settings.windowPanStrength);
+        int prompts = 1;
+        if (fwscanf(file, L" unmutePrompts=%d", &prompts) == 1)
+            settings.tray.unmutePrompts = prompts != 0;
         writeDefault = validOutput && !hasPanStrength;
         fclose(file);
     }
@@ -72,11 +75,11 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
     if (file) {
         const auto& output = settings.output;
         const auto& tray = settings.tray;
-        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d %d %d\nwindowPanStrength=%d\n",
+        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d %d %d\nwindowPanStrength=%d\nunmutePrompts=%d\n",
                          output.deviceId.c_str(), output.left, output.right,
                          static_cast<int>(tray.icons), tray.notifyOnRestore ? 1 : 0, output.rearBalance,
                          output.fade, tray.panWindows ? 1 : 0, tray.micRing ? 1 : 0,
-                         tray.autoMute ? 1 : 0, settings.windowPanStrength) >= 0
+                         tray.autoMute ? 1 : 0, settings.windowPanStrength, tray.unmutePrompts ? 1 : 0) >= 0
             && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }

@@ -602,6 +602,7 @@ enum class TrayCommand : UINT {
     ToggleAutoMute = 11,
     SelectMicrophone = 12,
     SelectBoth = 13,
+    ToggleUnmutePrompts = 14,
 };
 
 constexpr UINT kMicrophoneIconOption = 1;
@@ -611,6 +612,7 @@ constexpr UINT kPanWindowsOption = 8;
 constexpr UINT kMicRingOption = 16;
 constexpr UINT kAutoMuteOption = 32;
 constexpr UINT kSpeakerIconOption = 64;
+constexpr UINT kUnmutePromptsOption = 128;
 
 // Pin every value so a reordering here fails the build instead of the app.
 static_assert(static_cast<int>(CommitResult::Success) == 0);
@@ -631,6 +633,8 @@ static_assert(kPanWindowsOption == 8);
 static_assert(kMicRingOption == 16);
 static_assert(kAutoMuteOption == 32);
 static_assert(kSpeakerIconOption == 64);
+static_assert(kUnmutePromptsOption == 128);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleUnmutePrompts) == 14);
 static_assert(static_cast<unsigned>(TrayCommand::SelectMicrophone) == 12);
 static_assert(static_cast<unsigned>(TrayCommand::SelectBoth) == 13);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleAutoMute) == 11);
@@ -780,6 +784,7 @@ BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.icons != TrayIcons::Speaker ? kMicrophoneIconOption : 0u)
         | (tray.icons != TrayIcons::Microphone ? kSpeakerIconOption : 0u)
+        | (tray.unmutePrompts ? kUnmutePromptsOption : 0u)
         | (tray.notifyOnRestore ? kNotifyOption : 0u)
         | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u)
         | (tray.micRing ? kMicRingOption : 0u) | (tray.autoMute ? kAutoMuteOption : 0u);
@@ -919,6 +924,18 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         }
         if (!enable) WindowBalance::Stop();
         AudioMonitor::SelectOutput(g_settings.output.deviceId, enable);
+        break;
+    }
+    case TrayCommand::ToggleUnmutePrompts: {
+        auto preferences = g_settings.tray;
+        preferences.unmutePrompts = !preferences.unmutePrompts;
+        if (SaveTrayPreferences(preferences)) {
+            AudioMonitor::SetUnmutePrompts(preferences.unmutePrompts);
+            if (!preferences.unmutePrompts) g_micChanged();
+        } else {
+            MessageBoxW(hwnd, L"Could not save the unmute prompt setting. Check write access to the app folder.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        }
         break;
     }
     case TrayCommand::ToggleAutoMute: {
@@ -1120,6 +1137,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                                                  IMAGE_ICON, iconWidth, iconHeight, 0));
     }
     g_speaker.data.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
+    AudioMonitor::SetUnmutePrompts(g_settings.tray.unmutePrompts);
     AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
     if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
         MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",

@@ -16,6 +16,7 @@ int PromptProcesses(UINT token, DWORD* ids, int capacity);
 void SetMicMute(bool muted);
 void AcceptPrompt(UINT token);
 void SetAutoMute(bool enabled);
+void SetUnmutePrompts(bool enabled);
 void SelectOutput(const std::wstring& output, bool panWindows);
 void AcknowledgePlayback();
 void Reconnect();

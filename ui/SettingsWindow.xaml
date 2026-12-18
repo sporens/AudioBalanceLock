@@ -93,6 +93,9 @@
                         <CheckBox x:Name="AutoMute" Content="Auto-mute on startup and idle"
                                   Tag="Mute now, at startup, and when the last app stops using the microphone." />
                         <Separator />
+                        <CheckBox x:Name="UnmutePrompts" Content="Show unmute prompts"
+                                  Tag="Ask when an app starts using the muted microphone or tries to unmute it." />
+                        <Separator />
                         <CheckBox x:Name="MicOverlay" Content="Red mic overlay (experimental)"
                                   Tag="Show a red microphone over the Windows 11 privacy icon during capture." />
                     </StackPanel>
