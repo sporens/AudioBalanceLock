@@ -21,22 +21,35 @@ public partial class SettingsWindow : Window
             (Startup, TrayOptions.Startup, TrayCommand.ToggleStartup)
         };
 
+        bool refreshing = false;
         void Refresh()
         {
             var options = NativeTray.GetTrayOptions();
-            foreach (var (control, flag, _) in settings)
-                control.IsChecked = options.HasFlag(flag);
+            refreshing = true;
+            try
+            {
+                foreach (var (control, flag, _) in settings)
+                    control.IsChecked = options.HasFlag(flag);
+            }
+            finally
+            {
+                refreshing = false;
+            }
         }
 
         foreach (var (control, _, command) in settings)
         {
-            control.Click += (_, _) =>
+            // UI Automation can change IsChecked without raising Click.
+            void Changed(object sender, RoutedEventArgs e)
             {
+                if (refreshing) return;
                 NativeTray.ExecuteTrayCommand(owner, command, 0, 0);
                 // A failed save leaves the previous option in effect.
                 Refresh();
                 if (command == TrayCommand.ToggleMicRing) applyMicOverlay();
-            };
+            }
+            control.Checked += Changed;
+            control.Unchecked += Changed;
         }
         Loaded += (_, _) => AutoMute.Focus();
         Activated += (_, _) => Refresh();
