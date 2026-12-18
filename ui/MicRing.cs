@@ -14,9 +14,13 @@ namespace AudioBalanceLock;
 // Experimental. Explorer's XAML names are private and may change between builds.
 internal sealed class MicRing : Window
 {
-    private readonly Line slash = new()
+    private readonly Grid slash = new()
     {
-        X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.Red, StrokeThickness = 3
+        Children =
+        {
+            new Line { X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.Black, StrokeThickness = 6 },
+            new Line { X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.White, StrokeThickness = 3 }
+        }
     };
     private bool enabled;
     private TaskbarWatch? watch;

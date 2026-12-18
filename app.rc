@@ -1,6 +1,12 @@
 #include "app-resource.h"
 
 IDI_AUDIO_BALANCE ICON "app.ico"
+IDI_MIC_IDLE ICON "ui/native/icons/idle.ico"
+IDI_MIC_IDLE_MUTED ICON "ui/native/icons/idle-muted.ico"
+IDI_MIC_ACTIVE ICON "ui/native/icons/active.ico"
+IDI_MIC_ACTIVE_MUTED ICON "ui/native/icons/active-muted.ico"
+IDI_MIC_UNKNOWN ICON "ui/native/icons/unknown.ico"
+IDI_MIC_UNKNOWN_MUTED ICON "ui/native/icons/unknown-muted.ico"
 1 24 "app.manifest"
 
 1 VERSIONINFO

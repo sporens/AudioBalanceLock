@@ -1,0 +1,83 @@
+"""Build the six tray resources with Python's standard library."""
+from math import hypot
+from pathlib import Path
+from struct import pack
+
+COLORS = {"idle": (31, 219, 146), "active": (221, 23, 43), "unknown": (183, 189, 199)}
+INK = (16, 18, 23)
+WHITE = (255, 255, 255)
+SIZES = (16, 20, 24, 28, 32, 40, 48, 64)
+
+
+def sample(x, y, color, muted):
+    if muted:
+        t = max(2, min(14, (x + y) / 2))
+        slash = hypot(x - t, y - t)
+        if slash < 1.05:
+            return WHITE
+        if slash < 2.05:
+            return INK
+
+    # A full-width red disc signals active capture. Inset the white glyph.
+    active = color == COLORS["active"]
+    if active:
+        if hypot(x - 8, y - 8) > 8.4:
+            return None
+        x = (x - 8) / 0.80 + 8
+        y = (y - 8) / 0.80 + 8
+    x = abs(x - 8)
+    capsule = hypot(x, y - max(4, min(7, y))) - 3
+    cradle = (abs(hypot(x, y - 7) - 5) if y >= 7 else hypot(x - 5, y - 7)) - 1
+    stem = hypot(x, y - max(12, min(14, y))) - 1
+    base = hypot(max(0, x - 2), y - 14) - 1
+    distance = min(capsule, cradle, stem, base)
+    if active:
+        return WHITE if distance <= 0.05 else color
+    if distance <= 0:
+        return color
+    if distance <= 0.85:
+        return INK
+    return None
+
+
+def pixel(x, y, size, color, muted):
+    # Supersample edges and store straight alpha for the icon bitmap.
+    points = [sample((4*x+i+0.5)*4/size, (4*y+j+0.5)*4/size, color, muted)
+              for i in range(4) for j in range(4)]
+    visible = [p for p in points if p]
+    if not visible:
+        return bytes(4)
+    return bytes(round(sum(c)/len(visible)) for c in zip(*visible)) + bytes([round(len(visible)*255/16)])
+
+
+def bitmap(size, color, muted):
+    # Win32 icons store BGRA rows bottom-up followed by a DWORD-aligned AND mask.
+    pixels = bytearray()
+    stride = ((size + 31) // 32) * 4
+    mask = bytearray(size * stride)
+    for row in range(size):
+        for x in range(size):
+            r, g, b, a = pixel(x, size - row - 1, size, color, muted)
+            pixels.extend((b, g, r, a))
+            if not a:
+                mask[row * stride + x // 8] |= 128 >> (x % 8)
+    header = pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, len(pixels), 0, 0, 0, 0)
+    return header + pixels + mask
+
+
+def icon(color, muted):
+    directory = pack("<HHH", 0, 1, len(SIZES))
+    images = b""
+    for size in SIZES:
+        image = bitmap(size, color, muted)
+        offset = 6 + 16 * len(SIZES) + len(images)
+        directory += pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(image), offset)
+        images += image
+    return directory + images
+
+
+if __name__ == "__main__":
+    for name, color in COLORS.items():
+        for muted in (False, True):
+            suffix = "-muted" if muted else ""
+            Path(__file__).with_name(f"{name}{suffix}.ico").write_bytes(icon(color, muted))

@@ -791,27 +791,13 @@ BALANCE_EXPORT int GetMicMute() {
     return mute ? 1 : 0;
 }
 
-// Draw a white microphone on a colored disc, with a slash when muted.
 HICON CreateMicIcon(int state, Capture capture) {
-    DWORD pixels[16 * 16]{};
-    WORD mask[16]{};
-    const DWORD background = capture == Capture::Active ? 0xffd32132 :
-                             capture == Capture::Idle ? 0xff007765 : 0xff62666b;
-    for (int y = 0; y < 16; ++y) {
-        for (int x = 0; x < 16; ++x) {
-            const int dx = 2 * x - 15, dy = 2 * y - 15;
-            if (dx * dx + dy * dy > 256) continue;
-            const int d = std::abs(dx);
-            bool white = (d <= 3 && y >= 3 && y <= 8)
-                      || (d == 7 && y >= 6 && y <= 9)
-                      || (d == 5 && y == 10) || (d <= 3 && y == 11)
-                      || (d == 1 && y == 12) || (d <= 5 && y == 13);
-            if (state == 1 && std::abs(x - y) <= 2) white = x == y || x == y + 1;
-            pixels[y * 16 + x] = white ? 0xffffffff : background;
-        }
-    }
-    return CreateIcon(nullptr, 16, 16, 1, 32, reinterpret_cast<BYTE*>(mask),
-                      reinterpret_cast<BYTE*>(pixels));
+    const bool muted = state == 1;
+    int id = muted ? IDI_MIC_UNKNOWN_MUTED : IDI_MIC_UNKNOWN;
+    if (capture == Capture::Active) id = muted ? IDI_MIC_ACTIVE_MUTED : IDI_MIC_ACTIVE;
+    if (capture == Capture::Idle) id = muted ? IDI_MIC_IDLE_MUTED : IDI_MIC_IDLE;
+    return static_cast<HICON>(LoadImageW(g_nativeModule, MAKEINTRESOURCEW(id), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
 }
 
 void RefreshMicIcon(Capture capture, int state) {
