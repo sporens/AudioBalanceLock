@@ -7,9 +7,15 @@
         Background="{DynamicResource ApplicationBackgroundBrush}"
         Foreground="{DynamicResource TextFillColorPrimaryBrush}" PreviewKeyDown="HandleKey">
     <Window.Resources>
+        <Style x:Key="HeadingIcon" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
         <Style x:Key="Heading" TargetType="TextBlock">
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Margin" Value="0,16,0,6" />
+            <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
         </Style>
         <Style x:Key="Group" TargetType="Border">
@@ -78,7 +84,10 @@
                 Content="Done" MinWidth="88" MinHeight="32" Click="Done" />
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel>
-                <TextBlock Style="{StaticResource Heading}" Text="Microphone" />
+                <StackPanel Orientation="Horizontal" Margin="0,16,0,6">
+                    <TextBlock Style="{StaticResource HeadingIcon}" Text="&#xE720;" />
+                    <TextBlock Style="{StaticResource Heading}" Text="Microphone" />
+                </StackPanel>
                 <Border Style="{StaticResource Group}">
                     <StackPanel>
                         <CheckBox x:Name="AutoMute" Content="Auto-mute on startup and idle"
@@ -88,7 +97,10 @@
                                   Tag="Show a red microphone over the Windows 11 privacy icon during capture." />
                     </StackPanel>
                 </Border>
-                <TextBlock Style="{StaticResource Heading}" Text="Audio balance" />
+                <StackPanel Orientation="Horizontal" Margin="0,16,0,6">
+                    <TextBlock Style="{StaticResource HeadingIcon}" Text="&#xE9E9;" />
+                    <TextBlock Style="{StaticResource Heading}" Text="Audio balance" />
+                </StackPanel>
                 <Border Style="{StaticResource Group}">
                     <StackPanel>
                         <CheckBox x:Name="PanWindows" Content="Balance by window position"
@@ -97,7 +109,10 @@
                         <CheckBox x:Name="Notify" Content="Notify when balance is restored" />
                     </StackPanel>
                 </Border>
-                <TextBlock Style="{StaticResource Heading}" Text="Application" />
+                <StackPanel Orientation="Horizontal" Margin="0,16,0,6">
+                    <TextBlock Style="{StaticResource HeadingIcon}" Text="&#xE713;" />
+                    <TextBlock Style="{StaticResource Heading}" Text="Application" />
+                </StackPanel>
                 <Border Style="{StaticResource Group}">
                     <StackPanel>
                         <StackPanel Margin="14,11">
