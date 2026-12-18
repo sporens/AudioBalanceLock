@@ -9,6 +9,7 @@ namespace AudioMonitor {
 constexpr UINT MicChangedMessage = WM_APP + 5;
 constexpr UINT PlaybackChanged = WM_APP + 6;
 bool Start(HWND window, const std::wstring& output, bool panWindows);
+void SetAutoMute(bool enabled);
 void SelectOutput(const std::wstring& output, bool panWindows);
 void AcknowledgePlayback();
 void Reconnect();

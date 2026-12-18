@@ -588,6 +588,7 @@ enum class TrayCommand : UINT {
     ToggleWindowBalance = 8,
     ToggleMicMute = 9,
     ToggleMicRing = 10,
+    ToggleAutoMute = 11,
 };
 
 constexpr UINT kShowIconOption = 1;
@@ -595,6 +596,7 @@ constexpr UINT kNotifyOption = 2;
 constexpr UINT kStartupOption = 4;
 constexpr UINT kPanWindowsOption = 8;
 constexpr UINT kMicRingOption = 16;
+constexpr UINT kAutoMuteOption = 32;
 
 // Pin every value so a reordering here fails the build instead of the app.
 static_assert(static_cast<int>(CommitResult::Success) == 0);
@@ -613,6 +615,8 @@ static_assert(kNotifyOption == 2);
 static_assert(kStartupOption == 4);
 static_assert(kPanWindowsOption == 8);
 static_assert(kMicRingOption == 16);
+static_assert(kAutoMuteOption == 32);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleAutoMute) == 11);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleMicRing) == 10);
 
 CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position, int rearBalance, int fade) {
@@ -781,7 +785,7 @@ BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.showIcon ? kShowIconOption : 0u) | (tray.notifyOnRestore ? kNotifyOption : 0u)
         | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u)
-        | (tray.micRing ? kMicRingOption : 0u);
+        | (tray.micRing ? kMicRingOption : 0u) | (tray.autoMute ? kAutoMuteOption : 0u);
 }
 
 BALANCE_EXPORT int GetMicMute() {
@@ -893,6 +897,16 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         }
         if (!enable) WindowBalance::Stop();
         AudioMonitor::SelectOutput(g_settings.output.deviceId, enable);
+        break;
+    }
+    case TrayCommand::ToggleAutoMute: {
+        auto preferences = g_settings.tray;
+        preferences.autoMute = !preferences.autoMute;
+        if (SaveTrayPreferences(preferences))
+            AudioMonitor::SetAutoMute(preferences.autoMute);
+        else
+            MessageBoxW(hwnd, L"Could not save the auto-mute setting. Check write access to the app folder.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     }
     case TrayCommand::ToggleMicRing: {
@@ -1091,6 +1105,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     g_micIcon.uFlags = g_trayIcon.uFlags;
     g_micIcon.uCallbackMessage = kMicMessage;
     RefreshMicIcon(Capture::Unknown, GetMicMute());
+    AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
     if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
         MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);

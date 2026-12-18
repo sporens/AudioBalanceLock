@@ -39,6 +39,8 @@ public partial class TrayMenuWindow : Window
             entries.Add(Setting(TrayCommand.ToggleMicMute, "Mute microphone", micMute != 0));
         else
             entries.Add(new MenuEntry(() => { }, "Microphone unavailable", "", Available: false));
+        entries.Add(Setting(TrayCommand.ToggleAutoMute, "Auto-mute when mic goes idle",
+            options.HasFlag(TrayOptions.AutoMute)));
         entries.Add(Setting(TrayCommand.ToggleMicRing, "Mic ring (experimental)",
             options.HasFlag(TrayOptions.MicRing)));
         entries.Add(new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true));

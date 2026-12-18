@@ -105,6 +105,20 @@ std::mutex configLock;
 std::wstring selectedOutput;
 bool watchSessions = false;
 std::atomic<bool> playbackPending{false};
+std::atomic<bool> autoMute{false};
+
+constexpr bool ShouldMute(Capture previous, Capture current, int mute, bool enabled) {
+    return enabled && previous == Capture::Active && current == Capture::Idle && mute == 0;
+}
+
+static_assert(ShouldMute(Capture::Active, Capture::Idle, 0, true));
+static_assert(!ShouldMute(Capture::Active, Capture::Active, 0, true));
+static_assert(!ShouldMute(Capture::Active, Capture::Unknown, 0, true));
+static_assert(!ShouldMute(Capture::Unknown, Capture::Idle, 0, true));
+static_assert(!ShouldMute(Capture::Idle, Capture::Idle, 0, true));
+static_assert(!ShouldMute(Capture::Active, Capture::Idle, 1, true));
+static_assert(!ShouldMute(Capture::Active, Capture::Idle, -1, true));
+static_assert(!ShouldMute(Capture::Active, Capture::Idle, 0, false));
 
 void NotifyPlayback(HWND window) {
     if (!playbackPending.exchange(true) && !PostMessageW(window, PlaybackChanged, 0, 0))
@@ -180,7 +194,10 @@ struct Endpoint {
         Capture result = subscribed ? Capture::Idle : Capture::Unknown;
         for (auto it = controls.begin(); it != controls.end();) {
             AudioSessionState state;
-            if (FAILED((*it)->GetState(&state)) || state == AudioSessionStateExpired) {
+            const HRESULT status = (*it)->GetState(&state);
+            if (FAILED(status) || state == AudioSessionStateExpired) {
+                // A failed query is not evidence that capture stopped.
+                if (FAILED(status) && result != Capture::Active) result = Capture::Unknown;
                 (*it)->UnregisterAudioSessionNotification(&events);
                 it = controls.erase(it);
             } else {
@@ -208,12 +225,19 @@ void Watch(HWND window, Listener& events) {
     Capture previousCapture = Capture::Unknown;
     DWORD wake = DevicesChanged;
     while (wake != StopWorker && wake != WAIT_FAILED) {
-        if (wake == DevicesChanged || wake == MicLost)
+        if (wake == DevicesChanged || wake == MicLost) {
+            // A newly bound endpoint starts with a fresh baseline, never an idle edge.
+            previousCapture = Capture::Unknown;
             mic = std::make_unique<Endpoint>(*devices);
+        }
         if (wake == DevicesChanged || wake == MicLost || wake == MicChanged) {
             const auto capture = mic->RefreshSessions();
             BOOL muted = FALSE;
             int mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
+            // Use the monitored endpoint, even if the default changes before the tray updates.
+            if (ShouldMute(previousCapture, capture, mute, autoMute.load()) &&
+                SUCCEEDED(mic->volume->SetMute(TRUE, nullptr)))
+                mute = 1;
             mic->events.lastMute.store(mute);
             if (wake != MicChanged || capture != previousCapture || mute != previousMute) {
                 previousCapture = capture;
@@ -252,6 +276,10 @@ DWORD WINAPI Run(void* window) {
     }
     return 0;
 }
+}
+
+void SetAutoMute(bool enabled) {
+    autoMute.store(enabled);
 }
 
 void AcknowledgePlayback() {

@@ -28,11 +28,11 @@ Settings LoadSettings(const std::filesystem::path& path) {
     if (file) {
         wchar_t deviceId[1024]{};
         float left = 0.0f, right = 0.0f;
-        int showIcon = 1, notifyOnRestore = 1, panWindows = 0, micRing = 0;
+        int showIcon = 1, notifyOnRestore = 1, panWindows = 0, micRing = 0, autoMute = 0;
         int rearBalance = NoRearBalance, fade = 0;
         // Older bal.txt files can end after any of the optional fields on the first line.
-        const int fields = fwscanf(file, L"%1023ls %f %f %d %d %d %d %d %d", deviceId, &left, &right,
-                                   &showIcon, &notifyOnRestore, &rearBalance, &fade, &panWindows, &micRing);
+        const int fields = fwscanf(file, L"%1023ls %f %f %d %d %d %d %d %d %d", deviceId, &left, &right,
+                                   &showIcon, &notifyOnRestore, &rearBalance, &fade, &panWindows, &micRing, &autoMute);
         const bool validOutput = fields >= 3 && left >= 0.0f && left <= 1.0f && right >= 0.0f && right <= 1.0f;
         if (validOutput) {
             settings.output.deviceId = deviceId;
@@ -45,6 +45,7 @@ Settings LoadSettings(const std::filesystem::path& path) {
         if (fields >= 5) settings.tray.notifyOnRestore = notifyOnRestore != 0;
         if (fields >= 8) settings.tray.panWindows = panWindows == 1;
         if (fields >= 9) settings.tray.micRing = micRing == 1;
+        if (fields >= 10) settings.tray.autoMute = autoMute == 1;
 
         // Only rewrite a readable legacy file if its original output settings parsed.
         const bool hasPanStrength = ReadPanStrength(file, settings.windowPanStrength);
@@ -66,10 +67,11 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
     if (file) {
         const auto& output = settings.output;
         const auto& tray = settings.tray;
-        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d %d\nwindowPanStrength=%d\n",
+        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d %d %d\nwindowPanStrength=%d\n",
                          output.deviceId.c_str(), output.left, output.right,
                          tray.showIcon ? 1 : 0, tray.notifyOnRestore ? 1 : 0, output.rearBalance,
-                         output.fade, tray.panWindows ? 1 : 0, tray.micRing ? 1 : 0, settings.windowPanStrength) >= 0
+                         output.fade, tray.panWindows ? 1 : 0, tray.micRing ? 1 : 0,
+                         tray.autoMute ? 1 : 0, settings.windowPanStrength) >= 0
             && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }

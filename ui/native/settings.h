@@ -19,6 +19,7 @@ struct TrayPreferences {
     bool notifyOnRestore = true;
     bool panWindows = false;
     bool micRing = false;
+    bool autoMute = false;
 };
 
 struct Settings {
