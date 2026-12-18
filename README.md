@@ -39,7 +39,11 @@ The screenshots show sample balance settings. Rear balance and fade appear only 
 
 The microphone icon stays in the Windows notification area while Audio Balance Lock runs. If Windows puts it in overflow, drag it onto the taskbar near the speaker. Windows controls the exact position.
 
-Click the microphone icon to mute or unmute the default Windows recording device. Green means unmuted, red with a slash means muted, and gray means unavailable. Changes made elsewhere can take up to three seconds to appear. Right-click either icon to open the same menu. A check next to **Mute microphone** means mute is on. The command is disabled when the default microphone is unavailable.
+Click the microphone icon to mute or unmute the default Windows recording device. Red means an app has an active capture session, green means idle, and gray means activity is unknown. A slash means muted in any color. The app checks the default microphone once a second. It can miss brief sessions, access denied before capture starts, and use of a different input. Right-click either icon to open the same menu. A check next to **Mute microphone** means mute is on. The command is disabled when the default microphone is unavailable.
+
+**Experimental Windows 11 mode** — Exit any running copy, then run the executable with `--mic-ring`. On a recognized English Windows taskbar, the app draws a red ring around the Windows microphone indicator during capture and removes its own microphone icon. Click the red rim to toggle mute or right-click the rim for the app menu. The unpainted area still belongs to Windows. A slash crosses the ring while muted.
+
+This experiment relies on undocumented Explorer button names. If the match is missing or ambiguous, or the button also reports location or camera use, the separate icon remains available. Windows can still show both icons. The experiment applies only to that launch. Run without the flag to return to the standard behavior.
 
 Use **Show balance tray icon** to hide or restore the balance icon. Choose **Restore balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored**. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
 

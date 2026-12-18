@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <audiopolicy.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <ksmedia.h>
@@ -41,13 +42,17 @@ constexpr UINT kOpenMenuMessage = WM_APP + 3;
 constexpr wchar_t kTrayWindowClass[] = L"AudioBalanceTray";
 constexpr wchar_t kStartupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kStartupEntry[] = L"AudioBalanceLock";
+constexpr UINT_PTR kMicTimer = 4;
 constexpr UINT_PTR kAudioTimer = 2;
 NOTIFYICONDATAW g_trayIcon{};
 NOTIFYICONDATAW g_micIcon{};
 bool g_micAdded = false;
 bool g_micUsesVersion4 = false;
 bool g_menuFromMic = false;
+enum class Capture { Unknown, Idle, Active };
+Capture g_capture = Capture::Unknown;
 int g_micState = -1;
+bool g_micDecorated = false;
 UINT g_taskbarCreated = 0;
 bool g_iconAdded = false;
 bool g_trayUsesVersion4 = false;
@@ -280,7 +285,7 @@ ComPtr<IAudioEndpointVolume> OpenEndpointVolume(IMMDevice& device) {
     return ComPtr<IAudioEndpointVolume>(volume);
 }
 
-ComPtr<IAudioEndpointVolume> FindMicVolume() {
+ComPtr<IMMDevice> DefaultMic() {
     auto* devices = DeviceEnumerator();
     if (!devices) return {};
 
@@ -295,7 +300,38 @@ ComPtr<IAudioEndpointVolume> FindMicVolume() {
     ComPtr<IMMDevice> endpoint(device);
     DWORD state = 0;
     if (FAILED(endpoint->GetState(&state)) || state != DEVICE_STATE_ACTIVE) return {};
-    return OpenEndpointVolume(*endpoint);
+    return endpoint;
+}
+
+ComPtr<IAudioEndpointVolume> FindMicVolume() {
+    auto mic = DefaultMic();
+    return mic ? OpenEndpointVolume(*mic) : ComPtr<IAudioEndpointVolume>{};
+}
+
+// Session state stays active even when endpoint mute silences the samples.
+Capture CaptureState(IMMDevice& mic) {
+    IAudioSessionManager2* raw = nullptr;
+    if (FAILED(mic.Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                            reinterpret_cast<void**>(&raw)))) return Capture::Unknown;
+    ComPtr<IAudioSessionManager2> manager(raw);
+    IAudioSessionEnumerator* list = nullptr;
+    if (FAILED(manager->GetSessionEnumerator(&list))) return Capture::Unknown;
+    ComPtr<IAudioSessionEnumerator> sessions(list);
+    int count = 0;
+    if (FAILED(sessions->GetCount(&count))) return Capture::Unknown;
+    Capture result = Capture::Idle;
+    for (int i = 0; i < count; ++i) {
+        IAudioSessionControl* item = nullptr;
+        if (FAILED(sessions->GetSession(i, &item))) {
+            result = Capture::Unknown;
+            continue;
+        }
+        ComPtr<IAudioSessionControl> session(item);
+        AudioSessionState state;
+        if (FAILED(session->GetState(&state))) result = Capture::Unknown;
+        else if (state == AudioSessionStateActive) return Capture::Active;
+    }
+    return result;
 }
 
 VolumeCallback* RegisterVolumeCallback(HWND hwnd, IAudioEndpointVolume* volume) {
@@ -779,10 +815,11 @@ BALANCE_EXPORT int GetMicMute() {
 }
 
 // Draw a white microphone on a colored disc, with a slash when muted.
-HICON CreateMicIcon(int state) {
+HICON CreateMicIcon(int state, Capture capture) {
     DWORD pixels[16 * 16]{};
     WORD mask[16]{};
-    const DWORD background = state < 0 ? 0xff62666b : state ? 0xffc42b36 : 0xff007765;
+    const DWORD background = capture == Capture::Active ? 0xffd32132 :
+                             capture == Capture::Idle ? 0xff007765 : 0xff62666b;
     for (int y = 0; y < 16; ++y) {
         for (int x = 0; x < 16; ++x) {
             const int dx = 2 * x - 15, dy = 2 * y - 15;
@@ -801,22 +838,43 @@ HICON CreateMicIcon(int state) {
 }
 
 void RefreshMicIcon() {
-    const int state = GetMicMute();
-    if (g_micAdded && state == g_micState) return;
-    if (state != g_micState || !g_micIcon.hIcon) {
-        const HICON image = CreateMicIcon(state);
+    auto mic = DefaultMic();
+    auto volume = mic ? OpenEndpointVolume(*mic) : ComPtr<IAudioEndpointVolume>{};
+    BOOL mute = FALSE;
+    const int state = volume && SUCCEEDED(volume->GetMute(&mute)) ? (mute ? 1 : 0) : -1;
+    const Capture capture = mic ? CaptureState(*mic) : Capture::Unknown;
+    if (state != g_micState || capture != g_capture || !g_micIcon.hIcon) {
+        const HICON image = CreateMicIcon(state, capture);
         if (!image) return;
         if (g_micIcon.hIcon) DestroyIcon(g_micIcon.hIcon);
         g_micIcon.hIcon = image;
         g_micState = state;
-        lstrcpyW(g_micIcon.szTip, state < 0 ? L"Default microphone unavailable"
-            : state ? L"Microphone muted - click to unmute" : L"Microphone on - click to mute");
-    }
+        g_capture = capture;
+        std::wstring tip = capture == Capture::Active ? L"Microphone in use" :
+            capture == Capture::Idle ? L"Microphone idle" : L"Microphone activity unknown";
+        tip += state < 0 ? L" - mute unavailable" : state ? L" - muted" : L" - unmuted";
+        lstrcpyW(g_micIcon.szTip, tip.c_str());
+    } else if (g_micAdded) return;
+    if (g_micDecorated && capture == Capture::Active && state >= 0) return;
     if (g_micAdded && Shell_NotifyIconW(NIM_MODIFY, &g_micIcon)) return;
     g_micAdded = Shell_NotifyIconW(NIM_ADD, &g_micIcon) != FALSE;
     if (g_micAdded) {
         g_micIcon.uVersion = NOTIFYICON_VERSION_4;
         g_micUsesVersion4 = Shell_NotifyIconW(NIM_SETVERSION, &g_micIcon) != FALSE;
+    }
+}
+
+// Only the app's own icon is removed. Explorer retains its privacy button.
+BALANCE_EXPORT int ActiveMicMute() {
+    return g_capture == Capture::Active ? g_micState : -1;
+}
+
+BALANCE_EXPORT void SetMicDecorated(BOOL decorated) {
+    g_micDecorated = decorated && ActiveMicMute() >= 0;
+    if (g_micDecorated && g_micAdded) {
+        if (Shell_NotifyIconW(NIM_DELETE, &g_micIcon)) g_micAdded = false;
+    } else if (!g_micDecorated && !g_micAdded) {
+        RefreshMicIcon();
     }
 }
 
@@ -899,6 +957,16 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
     }
 }
 
+BALANCE_EXPORT void MicRingClick(BOOL menu, LONG x, LONG y) {
+    if (ActiveMicMute() < 0) return;
+    if (menu) {
+        g_menuFromMic = true;
+        g_showTrayPopup(g_micIcon.hWnd, x, y);
+    } else {
+        ExecuteTrayCommand(g_micIcon.hWnd, static_cast<UINT>(TrayCommand::ToggleMicMute), x, y);
+    }
+}
+
 void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
     const auto& tray = mic ? g_micIcon : g_trayIcon;
     const bool version4 = mic ? g_micUsesVersion4 : g_trayUsesVersion4;
@@ -956,6 +1024,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_TIMER && wParam == kAudioTimer) {
         RefreshAudioEndpoint(hwnd);
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == kMicTimer) {
         RefreshMicIcon();
         return 0;
     }
@@ -1022,6 +1093,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
     }
     RefreshAudioEndpoint(hwnd);
+    SetTimer(hwnd, kMicTimer, 1000, nullptr);
     SetTimer(hwnd, kAudioTimer, 3000, nullptr);
 
     g_trayIcon.cbSize = sizeof(g_trayIcon);
@@ -1056,6 +1128,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     if (g_micAdded) Shell_NotifyIconW(NIM_DELETE, &g_micIcon);
     if (g_micIcon.hIcon) DestroyIcon(g_micIcon.hIcon);
     SetTrayIconVisible(false);
+    KillTimer(hwnd, kMicTimer);
     KillTimer(hwnd, kAudioTimer);
     WindowBalance::Stop();
     CleanupAudio();

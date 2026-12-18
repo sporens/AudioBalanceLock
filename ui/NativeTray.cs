@@ -58,6 +58,15 @@ internal static class NativeTray
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern TrayOptions GetTrayOptions();
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ActiveMicMute();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void SetMicDecorated(bool decorated);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void MicRingClick(bool menu, int x, int y);
+
     // Returns -1 when there is no active default microphone, otherwise 0 (unmuted) or 1 (muted).
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int GetMicMute();
