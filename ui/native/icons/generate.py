@@ -18,25 +18,19 @@ def sample(x, y, color, muted):
         if slash < 2.05:
             return INK
 
+    # Windows uses the full 16-pixel height, a thin U-shaped support and
+    # a short vertical stem without a horizontal foot.
     x = abs(x - 8)
-    capsule = hypot(x, y - max(4, min(7, y))) - 3
-    cradle = (abs(hypot(x, y - 7) - 5) if y >= 7 else hypot(x - 5, y - 7)) - 1
-    stem = hypot(x, y - max(12, min(14, y))) - 1
-    base = hypot(max(0, x - 2), y - 14) - 1
-    if color in (COLORS["idle"], COLORS["active"]):
-        # Only hollow out the idle capsule. Both states share the same outer silhouette.
-        edge = capsule + 0.55
-        capsule = (abs(edge) if color == COLORS["idle"] else edge) - 0.65
-        distance = min(capsule, cradle + 0.25, stem + 0.25, base + 0.25)
-        if distance <= 0:
-            return color
-        return INK if distance <= 0.65 else None
-    distance = min(capsule, cradle, stem, base)
-    if distance <= 0:
+    capsule = hypot(x, y - max(3, min(7.5, y))) - 2.5
+    if color == COLORS["idle"]:
+        capsule = abs(capsule)
+    support = abs(hypot(x, y - 7.5) - 5.5) if y >= 7.5 else hypot(x - 5.5, y - 7.5)
+    stem = hypot(x, y - max(13, min(15.5, y)))
+    distance = min(capsule, support, stem)
+    if distance <= 0.5:
         return color
-    if distance <= 0.85:
-        return INK
-    return None
+    # Keep the white idle outline legible on a light taskbar.
+    return INK if distance <= 1.0 else None
 
 
 def pixel(x, y, size, color, muted):
