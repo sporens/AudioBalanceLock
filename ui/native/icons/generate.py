@@ -3,7 +3,7 @@ from math import hypot
 from pathlib import Path
 from struct import pack
 
-COLORS = {"idle": (31, 219, 146), "active": (221, 23, 43), "unknown": (183, 189, 199)}
+COLORS = {"idle": (255, 255, 255), "active": (221, 23, 43), "unknown": (183, 189, 199)}
 INK = (16, 18, 23)
 WHITE = (255, 255, 255)
 SIZES = (16, 20, 24, 28, 32, 40, 48, 64)
@@ -30,6 +30,13 @@ def sample(x, y, color, muted):
     cradle = (abs(hypot(x, y - 7) - 5) if y >= 7 else hypot(x - 5, y - 7)) - 1
     stem = hypot(x, y - max(12, min(14, y))) - 1
     base = hypot(max(0, x - 2), y - 14) - 1
+    if color == COLORS["idle"]:
+        # Outline the capsule and leave its center transparent on either taskbar theme.
+        capsule = abs(capsule + 0.55) - 0.65
+        distance = min(capsule, cradle + 0.25, stem + 0.25, base + 0.25)
+        if distance <= 0:
+            return WHITE
+        return INK if distance <= 0.65 else None
     distance = min(capsule, cradle, stem, base)
     if active:
         return WHITE if distance <= 0.05 else color
