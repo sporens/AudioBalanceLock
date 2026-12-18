@@ -11,7 +11,7 @@ try {
     if ($LASTEXITCODE) { throw 'Compiling the settings tests failed.' }
     & $bin $profile
     if ($LASTEXITCODE) { throw 'Settings tests failed.' }
-    dotnet run --project tests/Views -c Release
+    dotnet run --project tests/Views -c Release -- "$PWD/build/screenshots"
     if ($LASTEXITCODE) { throw 'Windows view tests failed.' }
 }
 finally {

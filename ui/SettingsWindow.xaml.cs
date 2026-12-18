@@ -17,8 +17,10 @@ public partial class SettingsWindow : Window
         RefreshShortcut();
         var settings = new (CheckBox Control, TrayOptions Flag, TrayCommand Command)[]
         {
+            (AllMicrophones, TrayOptions.AllMicrophones, TrayCommand.ToggleAllMicrophones),
             (AutoMute, TrayOptions.AutoMute, TrayCommand.ToggleAutoMute),
             (UnmutePrompts, TrayOptions.UnmutePrompts, TrayCommand.ToggleUnmutePrompts),
+            (MuteOutline, TrayOptions.MuteOutline, TrayCommand.ToggleMuteOutline),
             (MicOverlay, TrayOptions.MicRing, TrayCommand.ToggleMicRing),
             (PanWindows, TrayOptions.PanWindows, TrayCommand.ToggleWindowBalance),
             (Notify, TrayOptions.Notify, TrayCommand.ToggleNotifications),
@@ -75,7 +77,7 @@ public partial class SettingsWindow : Window
             control.Checked += Changed;
             control.Unchecked += Changed;
         }
-        Loaded += (_, _) => AutoMute.Focus();
+        Loaded += (_, _) => AllMicrophones.Focus();
         Activated += (_, _) => Refresh();
         Refresh();
     }

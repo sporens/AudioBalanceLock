@@ -10,7 +10,7 @@ internal static class NativeTray
     internal static bool Rear;
     internal static bool Muted;
     internal static TrayOptions Options = TrayOptions.SpeakerIcon | TrayOptions.MicrophoneIcon |
-        TrayOptions.Notify | TrayOptions.UnmutePrompts | TrayOptions.AutoMute;
+        TrayOptions.AllMicrophones | TrayOptions.Notify | TrayOptions.UnmutePrompts | TrayOptions.AutoMute;
     internal static ShortcutResult ShortcutResult;
     private static nint deviceName;
 
@@ -20,6 +20,8 @@ internal static class NativeTray
     internal static void ExecuteTrayCommand(nint owner, TrayCommand command, int x, int y)
     {
         if (command == TrayCommand.ToggleUnmutePrompts) Options ^= TrayOptions.UnmutePrompts;
+        else if (command == TrayCommand.ToggleAllMicrophones) Options ^= TrayOptions.AllMicrophones;
+        else if (command == TrayCommand.ToggleMuteOutline) Options ^= TrayOptions.MuteOutline;
         else throw new InvalidOperationException($"Unexpected command {command}");
     }
 

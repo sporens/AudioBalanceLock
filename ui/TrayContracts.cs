@@ -18,7 +18,9 @@ internal enum TrayOptions : uint
     MicRing = 16,
     AutoMute = 32,
     SpeakerIcon = 64,
-    UnmutePrompts = 128
+    UnmutePrompts = 128,
+    AllMicrophones = 256,
+    MuteOutline = 512
 }
 
 internal enum ShortcutResult { Success, Unavailable, SaveFailed }
@@ -37,5 +39,7 @@ internal enum TrayCommand : uint
     ToggleAutoMute = 11,
     SelectMicrophone = 12,
     SelectBoth = 13,
-    ToggleUnmutePrompts = 14
+    ToggleUnmutePrompts = 14,
+    ToggleAllMicrophones = 15,
+    ToggleMuteOutline = 16
 }

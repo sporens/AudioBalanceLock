@@ -90,6 +90,9 @@
                 </StackPanel>
                 <Border Style="{StaticResource Group}">
                     <StackPanel>
+                        <CheckBox x:Name="AllMicrophones" Content="Mute all microphones"
+                                  Tag="Include connected and newly added inputs. Turn off to control only the Windows default microphone." />
+                        <Separator />
                         <CheckBox x:Name="AutoMute" Content="Auto-mute on startup and idle"
                                   Tag="Mute now, at startup, and when the last app stops using the microphone." />
                         <Separator />
@@ -124,6 +127,9 @@
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>
+                        <Separator />
+                        <CheckBox x:Name="MuteOutline" Content="Red screen outline when muted"
+                                  Tag="Show a thin red border on each display while muted." />
                         <Separator />
                         <CheckBox x:Name="MicOverlay" Content="Red mic overlay (experimental)"
                                   Tag="Show a red microphone over the Windows 11 privacy icon during capture." />

@@ -19,6 +19,7 @@
 #include "../../app-resource.h"
 #include "com_ptr.h"
 #include "settings.h"
+#include "mute_outline.h"
 #include "window_balance.h"
 
 #ifdef _MSC_VER
@@ -605,6 +606,8 @@ enum class TrayCommand : UINT {
     SelectMicrophone = 12,
     SelectBoth = 13,
     ToggleUnmutePrompts = 14,
+    ToggleAllMicrophones = 15,
+    ToggleMuteOutline = 16,
 };
 
 constexpr UINT kMicrophoneIconOption = 1;
@@ -615,6 +618,12 @@ constexpr UINT kMicRingOption = 16;
 constexpr UINT kAutoMuteOption = 32;
 constexpr UINT kSpeakerIconOption = 64;
 constexpr UINT kUnmutePromptsOption = 128;
+constexpr UINT kAllMicrophonesOption = 256;
+constexpr UINT kMuteOutlineOption = 512;
+static_assert(kMuteOutlineOption == 512);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleMuteOutline) == 16);
+static_assert(kAllMicrophonesOption == 256);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleAllMicrophones) == 15);
 
 // Pin every value so a reordering here fails the build instead of the app.
 static_assert(static_cast<int>(CommitResult::Success) == 0);
@@ -786,6 +795,8 @@ BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.icons != TrayIcons::Speaker ? kMicrophoneIconOption : 0u)
         | (tray.icons != TrayIcons::Microphone ? kSpeakerIconOption : 0u)
+        | (tray.muteOutline ? kMuteOutlineOption : 0u)
+        | (tray.allMicrophones ? kAllMicrophonesOption : 0u)
         | (tray.unmutePrompts ? kUnmutePromptsOption : 0u)
         | (tray.notifyOnRestore ? kNotifyOption : 0u)
         | (StartsAtSignIn() ? kStartupOption : 0u) | (tray.panWindows ? kPanWindowsOption : 0u)
@@ -868,10 +879,17 @@ bool ApplyTrayIcons(TrayIcons icons) {
     return ShowMicrophone(true) && speaker;
 }
 
+void RefreshMuteOutline(bool rebuild = false) {
+    if (!MuteOutline::Update(g_nativeModule, g_settings.tray.muteOutline && g_micState == 1, rebuild))
+        MessageBoxW(g_microphone.data.hWnd, L"Windows could not display the mute outline.",
+                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+}
+
 void UpdateMicState(Capture capture, int state) {
     if (capture == g_capture && state == g_micState) return;
     g_capture = capture;
     g_micState = state;
+    RefreshMuteOutline();
     if (g_microphone.data.hIcon) DestroyIcon(g_microphone.data.hIcon);
     g_microphone.data.hIcon = nullptr;
     if (capture != Capture::Active || state < 0) g_micDecorated = false;
@@ -978,6 +996,27 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         }
         break;
     }
+    case TrayCommand::ToggleMuteOutline: {
+        auto preferences = g_settings.tray;
+        preferences.muteOutline = !preferences.muteOutline;
+        if (SaveTrayPreferences(preferences)) RefreshMuteOutline();
+        else MessageBoxW(hwnd, L"Could not save the mute outline setting. Check write access to the app folder.",
+                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        break;
+    }
+    case TrayCommand::ToggleAllMicrophones: {
+        auto preferences = g_settings.tray;
+        preferences.allMicrophones = !preferences.allMicrophones;
+        if (SaveTrayPreferences(preferences)) {
+            g_micBinding = 0;
+            UpdateMicState(Capture::Unknown, -1);
+            AudioMonitor::SetAllMicrophones(preferences.allMicrophones);
+        } else {
+            MessageBoxW(hwnd, L"Could not save the microphone scope. Check write access to the app folder.",
+                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        }
+        break;
+    }
     case TrayCommand::ToggleAutoMute: {
         auto preferences = g_settings.tray;
         preferences.autoMute = !preferences.autoMute;
@@ -998,7 +1037,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
     }
     case TrayCommand::ToggleMicMute:
         if (g_micState >= 0) AudioMonitor::SetMicMute(g_micState == 0, g_micBinding);
-        else MessageBoxW(hwnd, L"The default microphone is unavailable.",
+        else MessageBoxW(hwnd, L"Microphone control is unavailable.",
                          L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     }
@@ -1095,8 +1134,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == AudioMonitor::MuteFailed) {
         const auto message = wParam
-            ? L"Windows could not mute the microphone. It may still be live."
-            : L"Windows could not unmute the microphone.";
+            ? L"Windows could not mute every requested input. A microphone may still be live."
+            : L"Windows could not unmute one or more microphones.";
         MessageBoxW(hwnd, message, L"Audio Balance Lock",
                     MB_OK | MB_ICONWARNING | MB_TOPMOST);
         return 0;
@@ -1109,7 +1148,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
         AudioMonitor::Reconnect();
-    if (msg == WM_DISPLAYCHANGE && g_settings.tray.micRing) g_micChanged();
+    if (msg == WM_DISPLAYCHANGE) {
+        RefreshMuteOutline(true);
+        if (g_settings.tray.micRing) g_micChanged();
+    }
     if (g_taskbarCreated && msg == g_taskbarCreated) {
         g_speaker.added = g_microphone.added = false;
         g_micDecorated = false;
@@ -1189,6 +1231,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     }
     g_speaker.data.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
     AudioMonitor::SetUnmutePrompts(g_settings.tray.unmutePrompts);
+    AudioMonitor::SetAllMicrophones(g_settings.tray.allMicrophones);
     AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
     if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
         MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
@@ -1210,6 +1253,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     runApp();
     if (g_muteHotkeyId) UnregisterHotKey(hwnd, g_muteHotkeyId);
     AudioMonitor::Stop();
+    MuteOutline::Hide();
+    UnregisterClassW(MuteOutline::ClassName, g_nativeModule);
     EndBalanceEdit();
     g_speaker.SetVisible(false);
     g_microphone.SetVisible(false);

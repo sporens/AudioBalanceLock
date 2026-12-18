@@ -21,6 +21,7 @@ UINT PendingPrompt();
 int PromptProcesses(UINT token, DWORD* ids, int capacity);
 void SetMicMute(bool muted, UINT binding);
 void AcceptPrompt(UINT token);
+void SetAllMicrophones(bool enabled);
 void SetAutoMute(bool enabled);
 void SetUnmutePrompts(bool enabled);
 void SelectOutput(const std::wstring& output, bool panWindows);

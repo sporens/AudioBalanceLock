@@ -1,0 +1,64 @@
+#pragma once
+
+#include <map>
+#include <string>
+
+// One snapshot per master mute cycle. Keep disconnected IDs until the cycle
+// ends so reconnecting a device cannot replace its original state.
+class MicrophoneGroup {
+    std::map<std::wstring, bool> restoreLive;
+public:
+    void Remember(const std::wstring& id, int muted) {
+        if (muted >= 0) restoreLive.emplace(id, muted == 0);
+    }
+
+    bool CanRestore(const std::wstring& id) const {
+        auto it = restoreLive.find(id);
+        return it != restoreLive.end() && it->second;
+    }
+
+    bool HasLiveInput() const {
+        for (const auto& entry : restoreLive)
+            if (entry.second) return true;
+        return false;
+    }
+
+    void Clear() { restoreLive.clear(); }
+
+    // A live input always takes precedence. Never display a slash unless
+    // every requested endpoint is known to be muted.
+    template<class Devices>
+    static int MuteState(const Devices& list, bool incomplete) {
+        int result = incomplete || list.empty() ? -1 : 1;
+        for (const auto& mic : list) {
+            if (mic->mute == 0) return 0;
+            if (mic->mute < 0) result = -1;
+        }
+        return result;
+    }
+
+    template<class Devices>
+    bool Apply(const Devices& list, bool incomplete, bool all, const std::wstring& defaultId,
+               int target, bool release) {
+        if (target < 0 || (all && !target && !release)) return true;
+        // At startup Windows may already have every input muted. With no
+        // previous live input, explicit consent opens only the default.
+        const bool fallback = all && release && !HasLiveInput();
+        bool ok = !incomplete;
+        bool selected = false;
+        for (auto& mic : list) {
+            if (mic->mute < 0) {
+                ok = false;
+                continue;
+            }
+            if (all && target) Remember(mic->inputId, mic->mute);
+            if (all && !target && (fallback ? defaultId.empty() || mic->inputId != defaultId
+                                           : !CanRestore(mic->inputId))) continue;
+            selected = true;
+            if (mic->mute == target) continue;
+            if (!mic->WriteMute(target)) ok = false;
+        }
+        if (all && release && selected && ok) Clear();
+        return ok && (!release || selected);
+    }
+};

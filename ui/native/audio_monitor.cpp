@@ -1,5 +1,6 @@
 #include "audio_monitor.h"
 #include "com_ptr.h"
+#include "microphone_group.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <audiopolicy.h>
@@ -15,6 +16,17 @@ namespace {
 
 // Distinguish our own endpoint writes from external mute notifications.
 constexpr GUID muteContext{0xf2182634, 0x7340, 0x486c, {0x80, 0xf8, 0xad, 0x2e, 0x58, 0x31, 0x71, 0x64}};
+
+// All capture endpoints signal the same pair. No per-device worker threads
+// or wait handle limit, and callbacks retain the handles across teardown.
+struct Signals {
+    HANDLE reconnect = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE refresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    ~Signals() {
+        if (reconnect) CloseHandle(reconnect);
+        if (refresh) CloseHandle(refresh);
+    }
+};
 
 // The callbacks never wait for the tray thread or call back into Core Audio.
 // Events stay alive until the last outstanding COM callback has returned.
@@ -32,8 +44,11 @@ public:
     std::atomic<bool> externalMute{false};
     std::atomic<bool> externalUnmute{false};
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE reconnect = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    HANDLE refresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::shared_ptr<Signals> signals;
+    HANDLE reconnect, refresh;
+    explicit Listener(std::shared_ptr<Signals> shared = nullptr)
+        : signals(shared ? shared : std::make_shared<Signals>()),
+          reconnect(signals->reconnect), refresh(signals->refresh) {}
     void Drain(std::vector<ComPtr<IAudioSessionControl>>* sessions) {
         auto item = pending.exchange(nullptr);
         while (item) {
@@ -46,8 +61,6 @@ public:
     ~Listener() {
         Drain(nullptr);
         if (stop) CloseHandle(stop);
-        if (reconnect) CloseHandle(reconnect);
-        if (refresh) CloseHandle(refresh);
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -132,6 +145,7 @@ std::wstring selectedOutput;
 bool watchSessions = false;
 std::atomic<bool> playbackPending{false};
 std::atomic<bool> autoMute{false};
+std::atomic<bool> allMicrophones{false};
 
 // The first readable microphone provides the baseline. Only a different
 // endpoint inherits an unmuted target over its existing muted state.
@@ -216,30 +230,45 @@ struct Endpoint {
     std::vector<ComPtr<IAudioSessionControl>> controls;
     size_t tracked = 0;
 
-    Endpoint(IMMDeviceEnumerator& devices, const std::wstring* output = nullptr) {
+    int mute = -1;
+
+    Endpoint(IMMDeviceEnumerator& devices, const std::wstring& output) {
         IMMDevice* raw = nullptr;
-        const HRESULT result = !output ? devices.GetDefaultAudioEndpoint(eCapture, eMultimedia, &raw) :
-            output->empty() || *output == L"default" ? devices.GetDefaultAudioEndpoint(eRender, eConsole, &raw) :
-            devices.GetDevice(output->c_str(), &raw);
+        const HRESULT result = output.empty() || output == L"default" ?
+            devices.GetDefaultAudioEndpoint(eRender, eConsole, &raw) : devices.GetDevice(output.c_str(), &raw);
         if (FAILED(result)) return;
         ComPtr<IMMDevice> device(raw);
+        Open(*device, false);
+    }
+
+    Endpoint(IMMDevice& device, const std::shared_ptr<Signals>& signals) : sink(new Listener(signals)) {
+        LPWSTR id = nullptr;
+        if (SUCCEEDED(device.GetId(&id))) {
+            inputId = id;
+            CoTaskMemFree(id);
+        }
+        Open(device, true);
+    }
+
+    void Open(IMMDevice& device, bool input) {
         IAudioEndpointVolume* v = nullptr;
-        if (!output && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
-                                                  reinterpret_cast<void**>(&v)))) {
-            LPWSTR id = nullptr;
-            if (SUCCEEDED(device->GetId(&id))) {
-                inputId = id;
-                CoTaskMemFree(id);
-            }
+        if (input && SUCCEEDED(device.Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                              reinterpret_cast<void**>(&v)))) {
             volume.reset(v);
             volumeSubscribed = SUCCEEDED(volume->RegisterControlChangeNotify(&events));
         }
         IAudioSessionManager2* m = nullptr;
-        if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+        if (SUCCEEDED(device.Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
                                     reinterpret_cast<void**>(&m)))) {
             manager.reset(m);
             subscribed = SUCCEEDED(manager->RegisterSessionNotification(&events)) && ReadExisting();
         }
+    }
+
+    bool WriteMute(int target) {
+        if (FAILED(volume->SetMute(target, &muteContext))) return false;
+        mute = target;
+        return true;
     }
 
     ~Endpoint() {
@@ -322,6 +351,79 @@ static_assert(!AllowUnmute(3, 3, 1, true));
 static_assert(StatusMute(MicStatus(Capture::Unknown, -1)) == -1);
 static_assert(StatusCapture(MicStatus(Capture::Active, 1)) == Capture::Active);
 
+struct Inputs {
+    std::shared_ptr<Signals> signals = std::make_shared<Signals>();
+    std::vector<std::unique_ptr<Endpoint>> list;
+    MicrophoneGroup group;
+    std::wstring defaultId;
+    bool incomplete = false;
+    bool all = false;
+
+    void Bind(IMMDeviceEnumerator& devices, bool multiple) {
+        list.clear();
+        defaultId.clear();
+        incomplete = false;
+        all = multiple;
+        IMMDevice* raw = nullptr;
+        if (SUCCEEDED(devices.GetDefaultAudioEndpoint(eCapture, eMultimedia, &raw))) {
+            ComPtr<IMMDevice> device(raw);
+            if (!all) {
+                list.push_back(std::make_unique<Endpoint>(*device, signals));
+                return;
+            }
+            LPWSTR id = nullptr;
+            if (SUCCEEDED(device->GetId(&id))) {
+                defaultId = id;
+                CoTaskMemFree(id);
+            }
+        }
+        if (!all) return;
+        IMMDeviceCollection* collection = nullptr;
+        if (FAILED(devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &collection))) {
+            incomplete = true;
+            return;
+        }
+        ComPtr<IMMDeviceCollection> inputs(collection);
+        UINT count = 0;
+        incomplete = FAILED(inputs->GetCount(&count));
+        for (UINT i = 0; i < count; ++i) {
+            if (FAILED(inputs->Item(i, &raw))) {
+                incomplete = true;
+                continue;
+            }
+            ComPtr<IMMDevice> device(raw);
+            list.push_back(std::make_unique<Endpoint>(*device, signals));
+            if (list.back()->inputId.empty()) incomplete = true;
+        }
+    }
+
+    Capture Read(bool& outsideMute, bool& outsideUnmute) {
+        Capture capture = incomplete || list.empty() ? Capture::Unknown : Capture::Idle;
+        for (auto& mic : list) {
+            BOOL muted = FALSE;
+            mic->mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
+            int unknown = -1;
+            mic->events.lastMute.compare_exchange_strong(unknown, mic->mute);
+            if (mic->events.externalMute.exchange(false)) {
+                outsideMute = true;
+                if (all) group.Remember(mic->inputId, 0);
+            }
+            outsideUnmute |= mic->events.externalUnmute.exchange(false);
+            auto state = mic->RefreshSessions();
+            if (state == Capture::Active || capture == Capture::Idle) capture = state;
+        }
+        return capture;
+    }
+
+    std::vector<DWORD> ActiveProcesses() const {
+        std::vector<DWORD> ids;
+        for (const auto& mic : list)
+            for (DWORD id : mic->ActiveProcesses())
+                if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+        return ids;
+    }
+};
+
 bool Watch(HWND window, Listener& events) {
     IMMDeviceEnumerator* raw = nullptr;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -329,7 +431,9 @@ bool Watch(HWND window, Listener& events) {
     ComPtr<IMMDeviceEnumerator> devices(raw);
     if (FAILED(devices->RegisterEndpointNotificationCallback(&events))) return false;
 
-    std::unique_ptr<Endpoint> mic, playback;
+    Inputs inputs;
+    if (!inputs.signals->refresh || !inputs.signals->reconnect) return false;
+    std::unique_ptr<Endpoint> playback;
     // One worker sleeps until a device, mute or session notification arrives.
     enum Signal {
         StopWorker, DevicesChanged, OutputChanged, MicChanged, MicLost,
@@ -348,15 +452,26 @@ bool Watch(HWND window, Listener& events) {
     while (wake != StopWorker && wake != WAIT_FAILED) {
         const UINT oldPrompt = pendingPrompt.load();
         if (wake == DevicesChanged || wake == MicLost) {
-            // A newly bound endpoint starts with a fresh baseline, never an idle edge.
             pendingPrompt = 0;
             binding = binding == NoCommand - 1 ? 1 : binding + 1;
-            previousCapture = Capture::Unknown;
-            if (mic && mic->events.externalMute.exchange(false)) master.target = 1;
-            mic = std::make_unique<Endpoint>(*devices);
-            if (mic->volume && !mic->volumeSubscribed && !warnedSubscription)
-                PostMessageW(window, MuteWatchFailed, 0, 0);
-            warnedSubscription = mic->volume && !mic->volumeSubscribed;
+            const bool multiple = allMicrophones.load();
+            if (!multiple || !inputs.all) previousCapture = Capture::Unknown;
+            for (auto& mic : inputs.list) {
+                if (mic->events.externalMute.exchange(false)) {
+                    master.target = 1;
+                    if (inputs.all) inputs.group.Remember(mic->inputId, 0);
+                }
+            }
+            if (multiple != inputs.all) {
+                inputs.group.Clear();
+                lastInput.clear();
+                if (master.target != 1) master.target = -1;
+            }
+            inputs.Bind(*devices, multiple);
+            bool missing = inputs.incomplete;
+            for (const auto& mic : inputs.list) missing |= !mic->volumeSubscribed;
+            if (missing && !warnedSubscription) PostMessageW(window, MuteWatchFailed, 0, 0);
+            warnedSubscription = missing;
         }
         if (wake == AutoMuteChanged && autoMute.load()) {
             master.target = 1;
@@ -366,24 +481,21 @@ bool Watch(HWND window, Listener& events) {
         }
         if (wake == DevicesChanged || wake == MicLost || wake == MicChanged ||
             wake == AutoMuteChanged || wake == Command) {
-            const auto capture = mic->RefreshSessions();
-            BOOL muted = FALSE;
-            int mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
-            // Seed the callback filter once. Overwriting a concurrent callback
-            // here could suppress the next external change.
-            int unknown = -1;
-            mic->events.lastMute.compare_exchange_strong(unknown, mute);
-            // Device events also fire for unrelated hardware. Reopening the
-            // same input is not permission to override a new external mute.
-            const bool switched = mute >= 0 && !lastInput.empty() && !mic->inputId.empty()
-                                  && lastInput != mic->inputId;
-            if (mute >= 0 && lastInput != mic->inputId) lastInput = mic->inputId;
+            bool outsideMute = false, outsideUnmute = false;
+            const auto capture = inputs.Read(outsideMute, outsideUnmute);
+            int mute = MicrophoneGroup::MuteState(inputs.list, inputs.incomplete);
+            bool switched = false;
+            if (!inputs.all && mute >= 0) {
+                const auto& id = inputs.list.front()->inputId;
+                switched = !lastInput.empty() && !id.empty() && lastInput != id;
+                lastInput = id;
+            }
             const bool idleMute = autoMute.load() && previousCapture == Capture::Active
                                   && capture == Capture::Idle;
             if (switched) lastAttempt = 0;
-            const bool outsideMute = mic->events.externalMute.exchange(false);
-            const bool attempt = mic->events.externalUnmute.exchange(false) && (master.target == 1 || outsideMute);
+            const bool attempt = outsideUnmute && (master.target == 1 || outsideMute);
             master.Observe(mute, switched, outsideMute, idleMute);
+            bool release = false;
             // Invalidate consent on a capture boundary, but not on repeated
             // attempts that are about to be corrected on this same endpoint.
             if (capture != previousCapture || mute < 0 || outsideMute) pendingPrompt = 0;
@@ -391,27 +503,27 @@ bool Watch(HWND window, Listener& events) {
                 const UINT request = requestedMute.exchange(NoCommand);
                 UINT answer = acceptedPrompt.exchange(0);
                 if (request == 0 || AllowUnmute(request, binding, mute, idleMute || outsideMute)) {
+                    release = request != 0;
                     master.target = request == 0 ? 1 : 0;
                     pendingPrompt = 0;
                 } else if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
-                    // The same input and capture state are still selected.
+                    release = true;
                     master.target = 0;
                 }
             }
 
-            if (master.NeedsWrite(mute)) {
-                if (SUCCEEDED(mic->volume->SetMute(master.target, &muteContext))) {
-                    mute = master.target;
-                } else {
-                    if (failedTarget != master.target) {
-                        failedTarget = master.target;
-                        PostMessageW(window, MuteFailed, master.target, 0);
-                    }
-                    // Never retry an unsuccessful unmute on a future device.
-                    if (master.target == 0) master.target = 1;
+            if (!inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, master.target, release)) {
+                if (failedTarget != master.target || wake == Command) {
+                    failedTarget = master.target;
+                    PostMessageW(window, MuteFailed, master.target, 0);
                 }
-            }
-            if (mute == master.target) failedTarget = -1;
+                // Never retry an unsuccessful unmute on a future device.
+                if (master.target == 0) {
+                    master.target = 1;
+                    inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, 1, false);
+                }
+            } else failedTarget = -1;
+            mute = MicrophoneGroup::MuteState(inputs.list, inputs.incomplete);
             if (mute != 1) pendingPrompt = 0;
             if (master.target != 1 || !promptsEnabled) lastAttempt = 0;
             bool askAttempt = false;
@@ -421,7 +533,7 @@ bool Watch(HWND window, Listener& events) {
                 lastAttempt = now;
             }
             if (promptsEnabled && master.target == 1 && (askAttempt || ShouldAsk(previousCapture, capture, mute))) {
-                auto ids = mic->ActiveProcesses();
+                auto ids = inputs.ActiveProcesses();
                 std::lock_guard<std::mutex> guard(promptLock);
                 if (promptsEnabled) {
                     promptProcesses = std::move(ids);
@@ -446,14 +558,14 @@ bool Watch(HWND window, Listener& events) {
                 id = selectedOutput;
             }
             playback.reset();
-            if (enabled) playback = std::make_unique<Endpoint>(*devices, &id);
+            if (enabled) playback = std::make_unique<Endpoint>(*devices, id);
         }
         if (wake == DevicesChanged || wake == OutputChanged || wake == OutputLost || wake == SessionsChanged) {
             if (playback) playback->RefreshSessions();
             NotifyPlayback(window);
         }
         HANDLE signals[] = {events.stop, events.reconnect, events.refresh,
-                            mic->events.refresh, mic->events.reconnect, autoMuteChanged, muteCommand,
+                            inputs.signals->refresh, inputs.signals->reconnect, autoMuteChanged, muteCommand,
                             playback ? playback->events.refresh : nullptr,
                             playback ? playback->events.reconnect : nullptr};
         wake = WaitForMultipleObjects(playback ? ARRAYSIZE(signals) : SessionsChanged, signals, FALSE, INFINITE);
@@ -507,6 +619,13 @@ void SetUnmutePrompts(bool enabled) {
         pendingPrompt = 0;
         acceptedPrompt = 0;
         promptProcesses.clear();
+    }
+}
+
+void SetAllMicrophones(bool enabled) {
+    if (allMicrophones.exchange(enabled) != enabled) {
+        pendingPrompt = 0;
+        Reconnect();
     }
 }
 

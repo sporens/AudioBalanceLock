@@ -8,13 +8,13 @@
         Background="{DynamicResource ApplicationBackgroundBrush}"
         Foreground="{DynamicResource TextFillColorPrimaryBrush}">
     <StackPanel Margin="22,18,22,20">
-        <TextBlock Text="Unmute your microphone?" FontSize="21" FontWeight="SemiBold"
+        <TextBlock x:Name="Question" Text="Unmute your microphone?" FontSize="21" FontWeight="SemiBold"
                    AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap" />
         <TextBlock x:Name="Request" Margin="0,10,0,0" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite">
             <Run x:Name="Attempt" /><Run x:Name="AppNames" FontWeight="SemiBold" Text="An app" /><Run x:Name="Reason" Text=" started using your muted microphone." />
         </TextBlock>
-        <TextBlock Margin="0,8,0,20" TextWrapping="Wrap"
+        <TextBlock x:Name="Effect" Margin="0,8,0,20" TextWrapping="Wrap"
                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                    Text="Unmuting lets all apps using this microphone hear you." />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

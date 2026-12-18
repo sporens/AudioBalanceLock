@@ -32,7 +32,9 @@ public partial class TrayMenuWindow : Window
                     if (NativeTray.GetMicMute() == micMute)
                         NativeTray.ExecuteTrayCommand(owner, TrayCommand.ToggleMicMute, x, y);
                     NativeTray.FocusTrayIcon();
-                }, micMute == 0 ? "Mute microphone" : "Unmute microphone", "\uE720"),
+                }, NativeTray.GetTrayOptions().HasFlag(TrayOptions.AllMicrophones)
+                    ? (micMute == 0 ? "Mute all microphones" : "Unmute microphones")
+                    : micMute == 0 ? "Mute microphone" : "Unmute microphone", "\uE720"),
             new MenuEntry(OpenMicPrivacy, "Microphone privacy settings", "\uE72E", External: true),
             Command(TrayCommand.Configure, "Set balance…", "\uE9E9", startsGroup: true),
             Command(TrayCommand.Restore, "Restore balance", "\uE72C"),

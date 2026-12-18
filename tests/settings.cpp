@@ -4,16 +4,63 @@
 #include <iostream>
 #include <windows.h>
 
+#include "../ui/native/microphone_group.h"
+#include <vector>
+
+struct TestMic {
+    std::wstring inputId;
+    int mute;
+    bool fails = false;
+    bool WriteMute(int state) {
+        if (fails) return false;
+        mute = state;
+        return true;
+    }
+};
+
+void CheckMicrophones() {
+    MicrophoneGroup group;
+    TestMic laptop{L"laptop", 0}, webcam{L"webcam", 1}, headset{L"headset", 0};
+    std::vector<TestMic*> devices{&laptop, &webcam};
+    auto state = [&] { return MicrophoneGroup::MuteState(devices, false); };
+    auto apply = [&](int target, bool release = false) {
+        return group.Apply(devices, false, true, laptop.inputId, target, release);
+    };
+    assert(state() == 0 && apply(0) && webcam.mute == 1);
+    assert(apply(1) && state() == 1);
+    devices = {&webcam, &headset};
+    assert(apply(1) && headset.mute == 1);
+    devices.push_back(&laptop);
+    webcam.mute = 0; // Outside unmute must not rewrite the original snapshot.
+    assert(apply(1) && state() == 1);
+    assert(apply(0, true) && !laptop.mute && !headset.mute && webcam.mute);
+    headset.fails = true;
+    assert(!apply(1) && state() == 0 && laptop.mute);
+    headset.fails = false;
+    assert(apply(1) && state() == 1);
+    assert(MicrophoneGroup::MuteState(devices, true) == -1);
+    headset.mute = -1;
+    assert(!apply(1) && state() == -1);
+    headset.mute = 1;
+    assert(apply(0, true) && !headset.mute && !laptop.mute && webcam.mute);
+    laptop.mute = headset.mute = 1;
+    assert(apply(1) && apply(0, true) && !laptop.mute && headset.mute && webcam.mute);
+}
+
 int main(int argc, char** argv) {
+    CheckMicrophones();
     assert(argc == 2);
     const auto path = std::filesystem::path(argv[1]) / "bal.txt";
     assert(!std::filesystem::exists(path));
     auto settings = LoadSettings(path);
     assert(settings.tray.icons == TrayIcons::Both && settings.tray.unmutePrompts);
+    assert(!settings.tray.muteOutline);
+    assert(settings.tray.allMicrophones && LoadSettings(path).tray.allMicrophones);
     assert(!settings.tray.autoMute && !settings.tray.muteKey);
 
     std::ofstream(path) << "default 0.5 1 0\n";
     settings = LoadSettings(path);
+    assert(!settings.tray.allMicrophones && !LoadSettings(path).tray.allMicrophones);
     assert(settings.output.left == 0.5f && settings.tray.icons == TrayIcons::Microphone);
     assert(settings.windowPanStrength == 75);
 
@@ -27,10 +74,13 @@ int main(int argc, char** argv) {
     assert(!settings.tray.unmutePrompts && settings.tray.autoMute);
     assert(settings.tray.panWindows && settings.tray.icons == TrayIcons::Speaker);
 
+    assert(!settings.tray.allMicrophones);
+    settings.tray.allMicrophones = true;
+    settings.tray.muteOutline = true;
     settings.windowPanStrength = 40;
     assert(SaveSettings(path, settings));
     settings = LoadSettings(path);
-    assert(settings.windowPanStrength == 40 && settings.output.fade == 20);
+    assert(settings.tray.muteOutline && settings.tray.allMicrophones && settings.windowPanStrength == 40 && settings.output.fade == 20);
     assert(!settings.tray.unmutePrompts && settings.tray.muteKey == 'M');
 
     // A sharing violation must leave the previous file intact.

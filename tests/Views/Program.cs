@@ -29,6 +29,7 @@ internal static partial class Program
 #pragma warning restore WPF0001
                     NativeTray.Muted = NativeTray.Rear = dark;
                     var settings = new SettingsWindow(0, () => { });
+                    if (args.Length == 1) settings.MaxHeight = 1200;
                     var menu = new TrayMenuWindow(0, 0, 0, () => { }, () => { });
                     var balance = new BalanceWindow(0);
                     var prompt = new MicPrompt(dark ? 0x80000001u : 1u, () => { });
@@ -65,6 +66,14 @@ internal static partial class Program
     {
         if (settings.Both.IsChecked != true || settings.UnmutePrompts.IsChecked != true)
             throw new Exception("Failed to read tray preferences.");
+        if (settings.AllMicrophones.IsChecked != true) throw new Exception("Missing microphone scope.");
+        settings.AllMicrophones.IsChecked = false;
+        if (NativeTray.Options.HasFlag(TrayOptions.AllMicrophones)) throw new Exception("Scope was not saved.");
+        settings.AllMicrophones.IsChecked = true;
+        if (settings.MuteOutline.IsChecked != false) throw new Exception("Outline should start disabled.");
+        settings.MuteOutline.IsChecked = true;
+        if (!NativeTray.Options.HasFlag(TrayOptions.MuteOutline)) throw new Exception("Outline was not saved.");
+        settings.MuteOutline.IsChecked = false;
         settings.UnmutePrompts.IsChecked = false;
         if (NativeTray.Options.HasFlag(TrayOptions.UnmutePrompts)) throw new Exception("Toggle was not saved.");
         settings.UnmutePrompts.IsChecked = true;
