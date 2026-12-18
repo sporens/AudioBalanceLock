@@ -36,9 +36,15 @@ internal sealed class MicRing : Window
         ShowInTaskbar = false;
         Topmost = true;
         Width = Height = 28;
-        // Only painted pixels take clicks. Leave the shell glyph and tooltip accessible.
         var grid = new Grid();
-        grid.Children.Add(new Ellipse { Stroke = Brushes.Red, StrokeThickness = 4 });
+        // Windows passes zero-alpha pixels in layered windows through to Explorer.
+        // Keep the glyph visible while making the entire circle a mouse target.
+        grid.Children.Add(new Ellipse
+        {
+            Stroke = Brushes.Red,
+            StrokeThickness = 4,
+            Fill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
+        });
         grid.Children.Add(slash);
         Content = new Viewbox { Child = grid };
         grid.Width = grid.Height = 28;
