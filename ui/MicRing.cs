@@ -1,14 +1,13 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using System.Windows.Threading;
 
 namespace AudioBalanceLock;
 
@@ -19,9 +18,8 @@ internal sealed class MicRing : Window
     {
         X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.Red, StrokeThickness = 3
     };
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
-    private bool querying;
-    private long lastMatch;
+    private bool enabled;
+    private TaskbarWatch? watch;
     private Rect target;
 
     internal MicRing()
@@ -42,20 +40,35 @@ internal sealed class MicRing : Window
         grid.Width = grid.Height = 28;
         MouseLeftButtonUp += (_, _) => ClickRing(false);
         MouseRightButtonUp += (_, _) => ClickRing(true);
-        timer.Tick += (_, _) => UpdateRing();
-        Closed += (_, _) => timer.Stop();
+        Closed += (_, _) => watch?.Stop();
     }
 
     internal void Start()
     {
-        timer.Start();
-        UpdateRing();
+        enabled = true;
+        Refresh();
     }
 
     internal void Stop()
     {
-        timer.Stop();
-        RestoreIcon();
+        enabled = false;
+        Refresh();
+    }
+
+    internal void Refresh()
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        int mute = enabled ? NativeTray.ActiveMicMute() : -1;
+        if (mute < 0)
+        {
+            watch?.Stop();
+            watch = null;
+            RestoreIcon();
+            return;
+        }
+        slash.Visibility = mute == 1 ? Visibility.Visible : Visibility.Hidden;
+        if (watch == null) watch = new TaskbarWatch(this);
+        else watch.Signal();
     }
 
     private void ClickRing(bool menu)
@@ -73,27 +86,23 @@ internal sealed class MicRing : Window
         target = Rect.Empty;
     }
 
-    private async void UpdateRing()
+    private void UpdateRing(TaskbarWatch source, Rect bounds)
     {
-        if (NativeTray.ActiveMicMute() < 0 || Environment.TickCount64 - lastMatch > 1500)
-            RestoreIcon();
-        if (querying || NativeTray.ActiveMicMute() < 0) return;
-        querying = true;
+        if (source != watch || Dispatcher.HasShutdownStarted) return;
         try
         {
-            // UI Automation can block on Explorer. Never query it on the tray thread.
-            long started = Environment.TickCount64;
-            Rect bounds = await Task.Run(FindMicButton);
-            if (!timer.IsEnabled || Dispatcher.HasShutdownStarted) return;
             int mute = NativeTray.ActiveMicMute();
-            if (bounds.IsEmpty || mute < 0 || Environment.TickCount64 - started > 1200)
+            if (bounds.IsEmpty || mute < 0)
             {
                 RestoreIcon();
                 return;
             }
-            lastMatch = Environment.TickCount64;
             slash.Visibility = mute == 1 ? Visibility.Visible : Visibility.Hidden;
-            if (IsVisible && bounds == target) return;
+            if (IsVisible && bounds == target)
+            {
+                NativeTray.SetMicDecorated(true);
+                return;
+            }
             int size = (int)Math.Min(bounds.Width, bounds.Height * 0.75);
             var handle = new WindowInteropHelper(this).EnsureHandle();
             if (!SetWindowPos(handle, -1, (int)bounds.X + ((int)bounds.Width - size) / 2,
@@ -111,7 +120,7 @@ internal sealed class MicRing : Window
             Trace.TraceWarning("Microphone ring unavailable: {0}", error.Message);
             if (!Dispatcher.HasShutdownStarted) RestoreIcon();
         }
-        finally { querying = false; }
+
     }
 
     internal static bool Matches(string className, string name) =>
@@ -120,11 +129,8 @@ internal sealed class MicRing : Window
         && !name.Contains("location", StringComparison.OrdinalIgnoreCase)
         && !name.Contains("camera", StringComparison.OrdinalIgnoreCase);
 
-    private static Rect FindMicButton()
+    private static Rect FindMicButton(AutomationElement bar)
     {
-        nint hwnd = FindWindowW("Shell_TrayWnd", null);
-        if (hwnd == 0) return Rect.Empty;
-        var bar = AutomationElement.FromHandle(hwnd);
         var buttons = bar.FindAll(TreeScope.Descendants,
             new OrCondition(
                 new PropertyCondition(AutomationElement.ClassNameProperty, "SystemTray.PrivacyButton"),
@@ -141,6 +147,100 @@ internal sealed class MicRing : Window
             match = bounds;
         }
         return match;
+    }
+
+    // UI Automation subscriptions must be added and removed on the same MTA
+    // thread. Wait for notifications, coalescing bursts of Explorer layout events.
+    private sealed class TaskbarWatch
+    {
+        private readonly MicRing ring;
+        private readonly AutoResetEvent changed = new(true);
+        private volatile bool stopped;
+        private AutomationElement? bar;
+        private nint handle;
+
+        internal TaskbarWatch(MicRing owner)
+        {
+            ring = owner;
+            new Thread(Run) { IsBackground = true, Name = "Microphone taskbar events" }.Start();
+        }
+
+        internal void Signal()
+        {
+            try { changed.Set(); }
+            catch (ObjectDisposedException) { } // Late UI Automation callback.
+        }
+
+        internal void Stop()
+        {
+            stopped = true;
+            Signal();
+        }
+
+        private void LayoutChanged(object sender, StructureChangedEventArgs args) => Signal();
+
+        private void ButtonChanged(object sender, AutomationPropertyChangedEventArgs args)
+        {
+            try
+            {
+                if (sender is AutomationElement element &&
+                    element.Current.ClassName is "SystemTray.PrivacyButton" or "SystemTray.MicrophoneButton")
+                    Signal();
+            }
+            catch (ElementNotAvailableException) { Signal(); }
+            catch (COMException) { Signal(); }
+        }
+
+        private void Detach()
+        {
+            if (bar == null) return;
+            try { Automation.RemoveStructureChangedEventHandler(bar, LayoutChanged); }
+            catch (Exception e) { Trace.TraceWarning(e.Message); }
+            try { Automation.RemoveAutomationPropertyChangedEventHandler(bar, ButtonChanged); }
+            catch (Exception e) { Trace.TraceWarning(e.Message); }
+            bar = null;
+        }
+
+        private void Run()
+        {
+            try
+            {
+                while (changed.WaitOne() && !stopped)
+                {
+                    Rect bounds = Rect.Empty;
+                    try
+                    {
+                        nint hwnd = FindWindowW("Shell_TrayWnd", null);
+                        if (hwnd != handle || bar == null)
+                        {
+                            Detach();
+                            handle = hwnd;
+                            if (hwnd != 0)
+                            {
+                                bar = AutomationElement.FromHandle(hwnd);
+                                Automation.AddStructureChangedEventHandler(bar, TreeScope.Subtree, LayoutChanged);
+                                Automation.AddAutomationPropertyChangedEventHandler(bar, TreeScope.Subtree,
+                                    ButtonChanged, AutomationElement.BoundingRectangleProperty,
+                                    AutomationElement.NameProperty, AutomationElement.IsOffscreenProperty);
+                            }
+                        }
+                        if (bar != null) bounds = FindMicButton(bar);
+                    }
+                    catch (Exception e)
+                    {
+                        Trace.TraceWarning("Taskbar unavailable: {0}", e.Message);
+                        Detach();
+                    }
+                    if (!stopped && !ring.Dispatcher.HasShutdownStarted)
+                        ring.Dispatcher.BeginInvoke(new Action(() => ring.UpdateRing(this, bounds)));
+                }
+            }
+            finally
+            {
+                Detach();
+                changed.Dispose();
+            }
+        }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]

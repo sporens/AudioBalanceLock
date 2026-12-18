@@ -55,7 +55,7 @@ internal static class NativeTray
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int RunBalanceTray(bool startup, ShowPopupCallback show,
         AppCallback run, AppCallback shutdown, ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
-        ShowMoveNoticeCallback showMoveNotice);
+        ShowMoveNoticeCallback showMoveNotice, AppCallback micChanged);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern TrayOptions GetTrayOptions();
