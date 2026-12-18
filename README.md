@@ -102,11 +102,12 @@ Switches and icon choices save immediately. The shortcut editor has its own **Sa
 | Mute is unavailable or the icon is gray | Check the default recording device in Windows Sound settings. After a monitoring error, restart the app and verify mute directly in Windows. |
 | Settings do not save | Exit and move the executable and `bal.txt` together to a writable folder. Check that another program has not locked the file. |
 | Rear controls are missing | The output must report a supported rear speaker pair. A stereo device shows one slider. |
+| Update and restart fails | Note the step in the error. Close other copies, verify the folder is writable, and retry. If needed, exit the app and replace the executable manually with the matching [release download](https://github.com/sporens/AudioBalanceLock/releases/latest). Keep `bal.txt` and the same executable name. |
 | The old balance returns after a change | Apply the new ratio in Audio Balance Lock or use **Exit** to stop the lock. |
 
 ## Updates and removal
 
-Published builds check GitHub for updates at startup. Choose **About… → Check for updates** to check manually. **Update and restart** downloads the matching architecture and edition, verifies its SHA-256 checksum, and keeps the prior executable with a `.previous` suffix. The release’s `SHA256SUMS.txt` lists all six downloads.
+Published builds check GitHub for updates at startup. Choose **About… → Check for updates** to check manually. **Update and restart** downloads the matching architecture and edition, verifies its SHA-256 checksum, and keeps the prior executable with a `.previous` suffix. The installer retries temporary file locks for about ten seconds per operation. A checksum mismatch stops the update. The release’s `SHA256SUMS.txt` lists all six downloads.
 
 To remove the app, turn off **Start at sign-in**, choose **Exit**, then remove the executable, its backup, and `bal.txt` if you no longer need the preferences. To move it, disable startup before moving the files and re-enable it from the new location.
 

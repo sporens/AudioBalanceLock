@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -13,6 +14,39 @@ internal static class UpdateInstaller
     private const string ApplyArgument = "--apply-release";
     private const string CleanupArgument = "--updated-release";
 
+    private static bool IsFileBusy(Exception error)
+    {
+        // A scanner or a mapped executable can temporarily prevent open, rename or launch.
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_USER_MAPPED_FILE.
+        int code = error is Win32Exception native ? native.NativeErrorCode : error.HResult & 0xffff;
+        return (error is IOException or UnauthorizedAccessException or Win32Exception) &&
+               code is 5 or 32 or 33 or 1224;
+    }
+
+    internal static async Task RetryFileAccessAsync(Action operation, CancellationToken cancellation)
+    {
+        var elapsed = Stopwatch.StartNew();
+        int delay = 100;
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                operation();
+                return;
+            }
+            catch (Exception error) when (IsFileBusy(error) && elapsed.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                await Task.Delay(delay, cancellation).ConfigureAwait(false);
+                delay = Math.Min(delay * 2, 1000);
+            }
+        }
+    }
+
+    // The helper has no dispatcher. Keep ownership of its named mutex on this thread.
+    private static void RetryFileAccess(Action operation) =>
+        RetryFileAccessAsync(operation, CancellationToken.None).GetAwaiter().GetResult();
+
     internal static async Task<PreparedUpdate> PrepareAsync(GitHubReleases.Release update, CancellationToken cancellation)
     {
         string target = Environment.ProcessPath ?? throw new InvalidOperationException("The executable path is unavailable.");
@@ -22,10 +56,12 @@ internal static class UpdateInstaller
         try
         {
             string expectedHash = await GitHubReleases.DownloadAsync(update, staged, cancellation).ConfigureAwait(false);
-            if (!HashMatches(staged, expectedHash)) throw new InvalidDataException("The release checksum did not match.");
-
-            cancellation.ThrowIfCancellationRequested();
-            File.Copy(target, helper);
+            await RetryFileAccessAsync(() =>
+            {
+                if (!HashMatches(staged, expectedHash))
+                    throw new InvalidDataException("The release checksum did not match.");
+            }, cancellation).ConfigureAwait(false);
+            await RetryFileAccessAsync(() => File.Copy(target, helper), cancellation).ConfigureAwait(false);
             return new PreparedUpdate(target, token, expectedHash);
         }
         catch
@@ -40,7 +76,7 @@ internal static class UpdateInstaller
     {
         private bool started;
 
-        internal void Start()
+        internal async Task StartAsync(CancellationToken cancellation)
         {
             var launch = new ProcessStartInfo(UpdatePath(target, token) + ".exe");
             launch.ArgumentList.Add(ApplyArgument);
@@ -48,8 +84,11 @@ internal static class UpdateInstaller
             launch.ArgumentList.Add(token);
             launch.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
             launch.ArgumentList.Add(expectedHash);
-            using var process = Process.Start(launch) ?? throw new InvalidOperationException("The updater could not start.");
-            started = true;
+            await RetryFileAccessAsync(() =>
+            {
+                using var process = Process.Start(launch) ?? throw new InvalidOperationException("The updater could not start.");
+                started = true;
+            }, cancellation).ConfigureAwait(false);
         }
 
         public void Dispose()
@@ -94,36 +133,61 @@ internal static class UpdateInstaller
         bool replaced = false;
         using var installLock = new Mutex(false, @"Local\AudioBalanceLock.ReleaseUpdate");
         bool ownsLock = false;
+        string step = "waiting for Audio Balance Lock to exit";
         try
         {
             WaitForParent(parentId);
             parentExited = true;
-            using var ownExecutable = File.OpenRead(helper);
-            originalHash = Convert.ToHexString(SHA256.HashData(ownExecutable));
+            step = "reading the current version";
+            RetryFileAccess(() =>
+            {
+                using var ownExecutable = File.OpenRead(helper);
+                originalHash = Convert.ToHexString(SHA256.HashData(ownExecutable));
+            });
+            if (originalHash == null) throw new InvalidDataException("Cannot verify the running version.");
+            step = "waiting for another update";
             try { ownsLock = installLock.WaitOne(30000); }
             catch (AbandonedMutexException) { ownsLock = true; }
             if (!ownsLock) throw new TimeoutException("Another update is still in progress.");
-            if (!HashMatches(target, originalHash))
-                throw new InvalidDataException("The original executable changed while the update was being prepared.");
-            if (!HashMatches(staged, args[4])) throw new InvalidDataException("The staged release checksum did not match.");
-            File.Copy(target, backup);
+            step = "verifying the download";
+            RetryFileAccess(() =>
+            {
+                if (!HashMatches(staged, args[4]))
+                    throw new InvalidDataException("The staged release checksum did not match.");
+            });
+            step = "backing up the current version";
+            RetryFileAccess(() => File.Copy(target, backup));
             backedUp = true;
-            // Both paths are in the same directory. Rename the verified file over the original.
-            File.Move(staged, target, overwrite: true);
+            RetryFileAccess(() =>
+            {
+                if (!HashMatches(backup, originalHash))
+                    throw new InvalidDataException("The original executable changed while preparing the backup.");
+            });
+            step = "replacing the executable";
+            RetryFileAccess(() =>
+            {
+                // Recheck the original on each attempt, including after a sharing violation.
+                if (!HashMatches(target, originalHash))
+                    throw new InvalidDataException("The original executable changed before replacement.");
+                File.Move(staged, target, overwrite: true);
+            });
             replaced = true;
+            step = "starting the updated app";
             StartInstalled(target, token, args[4]);
             KeepPreviousVersion(backup, target + ".previous");
             return 0;
         }
         catch (Exception error)
         {
-            string message = $"Could not install the update.\n\n{error.Message}";
+            string message = $"Update failed while {step}.\n\n{error.Message}";
+            if (IsFileBusy(error))
+                message += "\n\nCheck that no other copy is running and the app folder is writable.";
             if (parentExited)
             {
                 try
                 {
                     if (backedUp && (replaced || !File.Exists(target)))
-                        File.Move(backup, target, overwrite: true);
+                        RetryFileAccess(() => File.Move(backup, target, overwrite: true));
                     else if (backedUp)
                         TryDelete(backup);
                 }
@@ -192,10 +256,15 @@ internal static class UpdateInstaller
         launch.ArgumentList.Add(token);
         // Verify the final path, including on recovery. Hold a read-only share
         // until Windows has opened the executable so it cannot be swapped mid-launch.
-        using var executable = OpenVerifiedExecutable(target, expectedHash);
-        using var process = Process.Start(launch) ?? throw new InvalidOperationException("The updated executable could not start.");
+        Process? launched = null;
+        RetryFileAccess(() =>
+        {
+            using var executable = OpenVerifiedExecutable(target, expectedHash);
+            launched = Process.Start(launch) ?? throw new InvalidOperationException("The executable could not start.");
+        });
+        using var process = launched!;
         var wait = Stopwatch.StartNew();
-        while (wait.Elapsed < TimeSpan.FromSeconds(10))
+        while (wait.Elapsed < TimeSpan.FromSeconds(30))
         {
             if (ready.WaitOne(100)) return;
             if (!process.HasExited) continue;

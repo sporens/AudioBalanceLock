@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
 using AudioBalanceLock.Updates;
 
 namespace AudioBalanceLock.Updates
@@ -56,7 +57,45 @@ namespace AudioBalanceLock
                 catch (InvalidDataException) { }
             }
             finally { File.Delete(path); }
+            CheckFileContention();
             Console.WriteLine("Offline update checks passed.");
+        }
+
+        private static void CheckFileContention()
+        {
+            string original = Path.GetTempFileName();
+            string staged = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(staged, "replacement");
+                using var reader = File.OpenRead(original);
+                int attempts = 0;
+                UpdateInstaller.RetryFileAccessAsync(() =>
+                {
+                    // Simulate a Windows reader releasing the old EXE after the first move.
+                    if (++attempts == 2) reader.Dispose();
+                    File.Move(staged, original, overwrite: true);
+                }, CancellationToken.None).GetAwaiter().GetResult();
+                if (attempts < 2 || File.ReadAllText(original) != "replacement")
+                    throw new Exception("Replacement did not recover from a temporary file lock.");
+
+                attempts = 0;
+                try
+                {
+                    UpdateInstaller.RetryFileAccessAsync(() =>
+                    {
+                        attempts++;
+                        throw new InvalidDataException("Bad checksum");
+                    }, CancellationToken.None).GetAwaiter().GetResult();
+                    throw new Exception("An integrity failure was ignored.");
+                }
+                catch (InvalidDataException) when (attempts == 1) { }
+            }
+            finally
+            {
+                File.Delete(staged);
+                File.Delete(original);
+            }
         }
     }
 }

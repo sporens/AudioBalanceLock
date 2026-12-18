@@ -44,7 +44,7 @@ From the repository root on x64 Windows, run the same checks as the x64 GitHub A
 
 - The native settings test uses a temporary directory. It exercises legacy files, missing and malformed options, round trips, and a failed save while the file is locked.
 - The WPF test project links the application views and substitutes sample devices and preferences. It opens the views off-screen in light and dark mode. It checks tray commands, setting changes, shortcut conflicts, stereo and rear controls, and the two prompt messages.
-- Offline updater checks cover version and edition matching, SHA-256 comparison, and Windows file sharing during launch verification. They do not install a release or contact GitHub.
+- Offline updater checks cover version and edition matching, SHA-256 comparison, Windows file sharing during launch verification, and replacement after a temporary lock. They do not install a release or contact GitHub.
 - All three native builds compile assertions for microphone state transitions, stale unmute requests, prompt timing, and hotkey validation.
 
 ### Refresh screenshots

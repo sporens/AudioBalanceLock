@@ -67,7 +67,8 @@ public partial class App
             using var update = await UpdateInstaller.PrepareAsync(release, cancellation);
             if (cancellation.IsCancellationRequested || restartRequested) return;
 
-            update.Start();
+            report?.Invoke("Starting the update installer…");
+            await update.StartAsync(cancellation);
             Shutdown();
         }
         catch (Exception error)
