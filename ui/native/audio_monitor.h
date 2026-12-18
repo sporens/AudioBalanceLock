@@ -9,6 +9,7 @@ namespace AudioMonitor {
 constexpr UINT MicChangedMessage = WM_APP + 5;
 constexpr UINT PlaybackChanged = WM_APP + 6;
 constexpr UINT UnmuteFailed = WM_APP + 7;
+constexpr UINT AutoMuteFailed = WM_APP + 8;
 bool Start(HWND window, const std::wstring& output, bool panWindows);
 UINT PendingPrompt();
 int PromptProcesses(UINT token, DWORD* ids, int capacity);

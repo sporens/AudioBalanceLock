@@ -28,7 +28,7 @@ public partial class TrayMenuWindow : Window
             micMute < 0
                 ? new MenuEntry(() => { }, "Microphone unavailable", "\uE720", Section: "Microphone", Available: false)
                 : Command(TrayCommand.ToggleMicMute, "Mute microphone", "\uE720", micMute != 0, "Microphone"),
-            Command(TrayCommand.ToggleAutoMute, "Auto-mute when idle", "\uE823",
+            Command(TrayCommand.ToggleAutoMute, "Auto-mute on startup and idle", "\uE823",
                 options.HasFlag(TrayOptions.AutoMute)),
             Command(TrayCommand.ToggleMicRing, "Red mic overlay", "\uE7C8",
                 options.HasFlag(TrayOptions.MicRing), experimental: true),

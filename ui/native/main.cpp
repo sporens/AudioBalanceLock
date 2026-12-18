@@ -1021,8 +1021,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RefreshAudioEndpoint(hwnd);
         return 0;
     }
-    if (msg == AudioMonitor::UnmuteFailed) {
-        MessageBoxW(hwnd, L"Windows could not unmute the microphone.", L"Audio Balance Lock",
+    if (msg == AudioMonitor::UnmuteFailed || msg == AudioMonitor::AutoMuteFailed) {
+        const auto message = msg == AudioMonitor::AutoMuteFailed
+            ? L"Windows could not automatically mute the microphone."
+            : L"Windows could not unmute the microphone.";
+        MessageBoxW(hwnd, message, L"Audio Balance Lock",
                     MB_OK | MB_ICONWARNING | MB_TOPMOST);
         return 0;
     }
