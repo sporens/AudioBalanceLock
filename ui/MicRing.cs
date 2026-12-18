@@ -16,6 +16,7 @@ internal sealed class MicRing : Window
 {
     private readonly Image icon = new() { Stretch = Stretch.Uniform };
     private int displayedMute = -1;
+    private int displayedSize;
     private bool enabled;
     private TaskbarWatch? watch;
     private Rect target;
@@ -29,7 +30,7 @@ internal sealed class MicRing : Window
         ShowActivated = false;
         ShowInTaskbar = false;
         Topmost = true;
-        Width = Height = 28;
+        Width = Height = SystemParameters.SmallIconWidth;
         // The same icon as the tray, with transparent corners for shell access.
         Content = icon;
         MouseLeftButtonUp += (_, _) => ClickRing(false);
@@ -99,12 +100,16 @@ internal sealed class MicRing : Window
                 return;
             }
             UpdateIcon(mute);
-            if (IsVisible && bounds == target)
+            // Explorer's button includes padding. Match the tray glyph at the taskbar DPI.
+            const int smallIconWidth = 49; // SM_CXSMICON
+            uint dpi = GetDpiForWindow(FindWindowW("Shell_TrayWnd", null));
+            int size = dpi == 0 ? ((BitmapSource)icon.Source).PixelWidth : GetSystemMetricsForDpi(smallIconWidth, dpi);
+            size = Math.Min(size, (int)Math.Min(bounds.Width, bounds.Height));
+            if (IsVisible && bounds == target && size == displayedSize)
             {
                 NativeTray.SetMicDecorated(true);
                 return;
             }
-            int size = (int)Math.Min(bounds.Width, bounds.Height * 0.75);
             var handle = new WindowInteropHelper(this).EnsureHandle();
             if (!SetWindowPos(handle, -1, (int)bounds.X + ((int)bounds.Width - size) / 2,
                 (int)bounds.Y + ((int)bounds.Height - size) / 2, size, size, 0x0010))
@@ -112,6 +117,7 @@ internal sealed class MicRing : Window
                 RestoreIcon();
                 return;
             }
+            displayedSize = size;
             target = bounds;
             if (!IsVisible) Show();
             NativeTray.SetMicDecorated(true);
@@ -306,6 +312,12 @@ internal sealed class MicRing : Window
             }
         }
     }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern nint FindWindowW(string className, string? title);

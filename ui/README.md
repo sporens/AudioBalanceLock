@@ -36,7 +36,7 @@ The updater lives in `ui/Updates`. To omit it, pass `-DisableReleaseUpdates` to 
 
 ## Check window panning
 
-On Windows, play stereo audio in an app with a visible window and enable **Balance audio by window position** from the tray menu. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the tray setting off and confirm that playback returns to its previous balance.
+On Windows, play stereo audio in an app with a visible window and enable **Balance by window position** from the tray menu. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the tray setting off and confirm that playback returns to its previous balance.
 
 ## Accessibility requirements
 

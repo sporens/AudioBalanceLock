@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,7 +9,6 @@ namespace AudioBalanceLock;
 
 public partial class TrayMenuWindow : Window
 {
-    private const string Checkmark = "\uE73E";
     private readonly nint owner;
     private readonly int x;
     private readonly int y;
@@ -25,29 +23,31 @@ public partial class TrayMenuWindow : Window
         InitializeComponent();
         var options = NativeTray.GetTrayOptions();
         var micMute = NativeTray.GetMicMute();
-        var entries = new List<MenuEntry>
+        Commands.ItemsSource = new MenuEntry[]
         {
-            new MenuEntry(OpenMicPrivacy, "Open microphone privacy settings", "\uE72E"),
-            Command(TrayCommand.Restore, "Restore balance", "\uE72C", startsGroup: true),
-            Command(TrayCommand.Configure, "Set balance…", "\uE713"),
-            Setting(TrayCommand.ToggleIcon, "Show balance tray icon", options.HasFlag(TrayOptions.ShowIcon), true),
-            Setting(TrayCommand.ToggleNotifications, "Notify when balance is restored",
+            micMute < 0
+                ? new MenuEntry(() => { }, "Microphone unavailable", "\uE720", Section: "Microphone", Available: false)
+                : Command(TrayCommand.ToggleMicMute, "Mute microphone", "\uE720", micMute != 0, "Microphone"),
+            Command(TrayCommand.ToggleAutoMute, "Auto-mute when idle", "\uE823",
+                options.HasFlag(TrayOptions.AutoMute)),
+            Command(TrayCommand.ToggleMicRing, "Red mic overlay", "\uE7C8",
+                options.HasFlag(TrayOptions.MicRing), experimental: true),
+            new MenuEntry(OpenMicPrivacy, "Microphone privacy settings", "\uE72E", External: true),
+
+            Command(TrayCommand.Configure, "Set balance…", "\uE9E9", section: "Audio balance"),
+            Command(TrayCommand.Restore, "Restore balance", "\uE72C"),
+            Command(TrayCommand.ToggleWindowBalance, "Balance by window position", "\uE7F4",
+                options.HasFlag(TrayOptions.PanWindows)),
+            Command(TrayCommand.ToggleNotifications, "Notify when balance is restored", "\uEA8F",
                 options.HasFlag(TrayOptions.Notify)),
-            Setting(TrayCommand.ToggleStartup, "Start at sign-in", options.HasFlag(TrayOptions.Startup)),
-            Setting(TrayCommand.ToggleWindowBalance, "Balance audio by window position",
-                options.HasFlag(TrayOptions.PanWindows))
+
+            Command(TrayCommand.ToggleIcon, "Show balance tray icon", "\uE70E",
+                options.HasFlag(TrayOptions.ShowIcon), "Application"),
+            Command(TrayCommand.ToggleStartup, "Start at sign-in", "\uE7E8",
+                options.HasFlag(TrayOptions.Startup)),
+            new MenuEntry(showAbout, "About…", "\uE946"),
+            Command(TrayCommand.Exit, "Exit", "\uE8BB")
         };
-        if (micMute != -1)
-            entries.Add(Setting(TrayCommand.ToggleMicMute, "Mute microphone", micMute != 0));
-        else
-            entries.Add(new MenuEntry(() => { }, "Microphone unavailable", "", Available: false));
-        entries.Add(Setting(TrayCommand.ToggleAutoMute, "Auto-mute when mic goes idle",
-            options.HasFlag(TrayOptions.AutoMute)));
-        entries.Add(Setting(TrayCommand.ToggleMicRing, "Red mic overlay (experimental)",
-            options.HasFlag(TrayOptions.MicRing)));
-        entries.Add(new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true));
-        entries.Add(Command(TrayCommand.Exit, "Exit", "\uE8BB"));
-        Commands.ItemsSource = entries;
     }
 
     private static void OpenMicPrivacy()
@@ -67,17 +67,14 @@ public partial class TrayMenuWindow : Window
         }
     }
 
-    private MenuEntry Setting(TrayCommand command, string label, bool enabled, bool startsGroup = false)
-        => Command(command, label, enabled ? Checkmark : "", startsGroup, enabled);
-
     private MenuEntry Command(TrayCommand command, string label, string icon,
-        bool startsGroup = false, bool? enabled = null) => new(() =>
+        bool? isOn = null, string? section = null, bool experimental = false) => new(() =>
         {
             NativeTray.ExecuteTrayCommand(owner, command, x, y);
             if (command == TrayCommand.ToggleMicRing) ((App)Application.Current).ApplyMicRingSetting();
             if (command is not (TrayCommand.Configure or TrayCommand.Exit))
                 NativeTray.FocusTrayIcon();
-        }, label, icon, startsGroup, enabled);
+        }, label, icon, isOn, section, experimental);
 
     internal void BeginInteraction(nint handle)
     {
@@ -130,13 +127,10 @@ public partial class TrayMenuWindow : Window
     }
 
     private sealed record MenuEntry(Action Invoke, string Label, string Icon,
-        bool StartsGroup = false, bool? Enabled = null, bool Available = true)
+        bool? IsOn = null, string? Section = null, bool Experimental = false,
+        bool External = false, bool Available = true)
     {
-        public string AccessibleName => Enabled switch
-        {
-            true => Label + ", on",
-            false => Label + ", off",
-            null => Label
-        };
+        public string AccessibleName => Label + (Experimental ? ", experimental" : "") +
+            (IsOn switch { true => ", on", false => ", off", null => "" });
     }
 }
