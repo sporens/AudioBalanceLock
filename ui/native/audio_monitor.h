@@ -11,6 +11,7 @@ constexpr UINT PlaybackChanged = WM_APP + 6;
 constexpr UINT UnmuteFailed = WM_APP + 7;
 bool Start(HWND window, const std::wstring& output, bool panWindows);
 UINT PendingPrompt();
+int PromptProcesses(UINT token, DWORD* ids, int capacity);
 void AcceptPrompt(UINT token);
 void SetAutoMute(bool enabled);
 void SelectOutput(const std::wstring& output, bool panWindows);

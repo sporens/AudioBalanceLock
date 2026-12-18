@@ -45,7 +45,7 @@ public partial class App : Application
             lastPrompt = token;
             micPrompt?.Close();
             if (token == 0) return;
-            var prompt = new MicPrompt(() => NativeTray.AcceptMicPrompt(token));
+            var prompt = new MicPrompt(token, () => NativeTray.AcceptMicPrompt(token));
             prompt.Closed += (_, _) => micPrompt = null;
             micPrompt = prompt;
             prompt.Show();

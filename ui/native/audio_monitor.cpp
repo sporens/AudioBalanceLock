@@ -3,6 +3,7 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <audiopolicy.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <new>
@@ -104,6 +105,8 @@ HANDLE thread = nullptr;
 HANDLE promptAccepted = nullptr;
 std::atomic<UINT> pendingPrompt{0};
 std::atomic<UINT> acceptedPrompt{0};
+std::mutex promptLock;
+std::vector<DWORD> promptProcesses;
 std::mutex configLock;
 std::wstring selectedOutput;
 bool watchSessions = false;
@@ -193,6 +196,24 @@ struct Endpoint {
         return true;
     }
 
+    // Take a snapshot only when a prompt is needed. A shared session returns
+    // its creator's PID, which need not identify the app currently recording.
+    std::vector<DWORD> ActiveProcesses() const {
+        std::vector<DWORD> ids;
+        for (const auto& control : controls) {
+            AudioSessionState state;
+            if (FAILED(control->GetState(&state)) || state != AudioSessionStateActive) continue;
+            DWORD pid = 0;
+            IAudioSessionControl2* raw = nullptr;
+            if (SUCCEEDED(control->QueryInterface(IID_PPV_ARGS(&raw)))) {
+                ComPtr<IAudioSessionControl2> details(raw);
+                if (details->GetProcessId(&pid) != S_OK) pid = 0;
+            }
+            if (std::find(ids.begin(), ids.end(), pid) == ids.end()) ids.push_back(pid);
+        }
+        return ids;
+    }
+
     Capture RefreshSessions() {
         events.Drain(&controls);
         for (size_t i = tracked; i < controls.size();) {
@@ -256,7 +277,12 @@ void Watch(HWND window, Listener& events) {
             // Only accept an answer for the same uninterrupted muted capture.
             // Recheck on the audio thread before writing to the original endpoint.
             if (capture != Capture::Active || mute != 1) pendingPrompt = 0;
-            else if (ShouldAsk(previousCapture, capture, mute)) pendingPrompt = ++sequence;
+            else if (ShouldAsk(previousCapture, capture, mute)) {
+                auto ids = mic->ActiveProcesses();
+                std::lock_guard<std::mutex> guard(promptLock);
+                promptProcesses = std::move(ids);
+                pendingPrompt = ++sequence;
+            }
             if (wake == Accept) {
                 UINT answer = acceptedPrompt.exchange(0);
                 if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
@@ -306,6 +332,14 @@ DWORD WINAPI Run(void* window) {
 
 UINT PendingPrompt() {
     return pendingPrompt.load();
+}
+
+int PromptProcesses(UINT token, DWORD* ids, int capacity) {
+    std::lock_guard<std::mutex> guard(promptLock);
+    if (!token || token != pendingPrompt.load() || !ids || capacity <= 0) return 0;
+    const int count = static_cast<int>(promptProcesses.size());
+    std::copy_n(promptProcesses.begin(), (std::min)(capacity, count), ids);
+    return count;
 }
 
 void AcceptPrompt(UINT token) {

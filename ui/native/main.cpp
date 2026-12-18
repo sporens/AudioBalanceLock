@@ -830,6 +830,10 @@ BALANCE_EXPORT UINT PendingMicPrompt() {
     return AudioMonitor::PendingPrompt();
 }
 
+BALANCE_EXPORT int MicPromptProcesses(UINT token, DWORD* ids, int capacity) {
+    return AudioMonitor::PromptProcesses(token, ids, capacity);
+}
+
 BALANCE_EXPORT void AcceptMicPrompt(UINT token) {
     AudioMonitor::AcceptPrompt(token);
 }
