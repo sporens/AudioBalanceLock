@@ -34,6 +34,45 @@ To prepare an official release, build a `vMAJOR.MINOR.PATCH` tag. The workflow e
 
 The updater lives in `ui/Updates`. To omit it, pass `-DisableReleaseUpdates` to `build.ps1` or set `EnableReleaseUpdates=false` when publishing with MSBuild. The project also builds if the entire `ui/Updates` directory is removed.
 
+## Automated checks
+
+From the repository root on x64 Windows, run the same checks as the x64 GitHub Actions job with the .NET 10 SDK and LLVM-MinGW.
+
+```powershell
+.\tests\run.ps1 -ToolchainDirectory $toolchain
+```
+
+- The native settings test uses a temporary directory. It exercises legacy files, missing and malformed options, round trips, and a failed save while the file is locked.
+- The WPF test project links the application views and substitutes sample devices and preferences. It opens the views off-screen in light and dark mode. It checks tray commands, setting changes, shortcut conflicts, stereo and rear controls, and the two prompt messages.
+- Offline updater checks cover version and edition matching, SHA-256 comparison, and Windows file sharing during launch verification. They do not install a release or contact GitHub.
+- All three native builds compile assertions for microphone state transitions, stale unmute requests, prompt timing, and hotkey validation.
+
+### Refresh screenshots
+
+Run the following from the repository root on Windows. Use a desktop with enough vertical space to show the entire Settings dialog. The output replaces the eight README images.
+
+```powershell
+dotnet run --project tests/Views -c Release -- docs/images
+```
+
+The renderer saves the WPF client area at twice its logical size. Sample data keeps real device names, process names, and account details out of the images. Check the PNGs for clipping and review the diff before committing them. Without the output directory argument, the same command runs the checks without writing images.
+
+## Before publishing
+
+1. Confirm the tag points at the intended commit. Check the x64 regression step and each architecture’s two build results. Use the tag artifacts for release downloads so the updater sees the correct version.
+2. Verify each file against the artifact’s checksums. Keep the six original filenames and combine the three manifests into one ASCII `SHA256SUMS.txt` with one line per executable.
+3. Test a copy in a writable folder with a disposable configuration. Confirm that both editions open, then check the interactions below. Use a dedicated test microphone and avoid live calls.
+4. Exercise an update from the previous release in a test installation. Confirm the edition and architecture match, the process restarts, preferences survive, and a `.previous` backup remains. Test recovery with a corrupt staged download in an isolated environment.
+5. Verify that the published release contains all seven assets and that their digests match the local files. Keep the previous release available until the new one passes verification.
+
+### Microphone checks on Windows
+
+- Start with auto-mute off and check both initial mute states. Switch between two default inputs in each state. Verify the new endpoint inherits the state. Verify a delayed unmute request for a previous input cannot unmute a newly connected device.
+- Mute the default recording device in Windows. Try to unmute externally and check that the app reapplies mute. Repeated attempts should not flood the desktop. Check the actual device state in Windows, including when a physical switch is engaged.
+- Start capture while muted. Check that **Keep muted** is the default, **Unmute** only applies to the same capture, and disconnecting the device dismisses the prompt. Disable prompts while one is open and confirm protection continues.
+- Enable auto-mute while recording, unmute through the app, then stop capture. Check that mute returns. Repeat startup without an input, then connect one.
+- Check that a monitoring failure clears stale microphone status and warns the user. Test sleep and resume and restarting Explorer. Confirm the optional overlay leaves shared camera and location indicators alone.
+
 ## Check window panning
 
 On Windows, play stereo audio in an app with a visible window and enable **Balance by window position** under **Settings… → Audio balance**. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the setting off and confirm that playback returns to its previous balance.
