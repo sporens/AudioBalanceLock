@@ -17,6 +17,7 @@ public partial class App : Application
     private BalanceNotice? moveNotice;
     private TrayMenuWindow? trayMenu;
     private AboutWindow? aboutWindow;
+    private SettingsWindow? settingsWindow;
     private bool showingBalanceError;
     private bool restartRequested;
 
@@ -159,7 +160,7 @@ public partial class App : Application
                 return;
             }
 
-            var menu = new TrayMenuWindow(owner, x, y, () => ShowAbout(owner));
+            var menu = new TrayMenuWindow(owner, x, y, () => ShowSettings(owner), () => ShowAbout(owner));
             var interop = new WindowInteropHelper(menu) { Owner = owner };
             menu.Loaded += (_, _) =>
             {
@@ -176,6 +177,22 @@ public partial class App : Application
             trayMenu = null;
             Trace.TraceError("Could not open the tray menu: {0}", error);
         }
+    }
+
+    private void ShowSettings(nint owner)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        if (settingsWindow != null)
+        {
+            settingsWindow.Activate();
+            return;
+        }
+
+        var window = new SettingsWindow(owner, ApplyMicRingSetting);
+        new WindowInteropHelper(window).Owner = owner;
+        window.Closed += (_, _) => settingsWindow = null;
+        settingsWindow = window;
+        window.Show();
     }
 
     private void ShowAbout(nint owner)

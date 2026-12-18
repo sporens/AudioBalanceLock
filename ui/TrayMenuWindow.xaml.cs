@@ -15,36 +15,28 @@ public partial class TrayMenuWindow : Window
     private OutsideClickMonitor? outsideClicks;
     private bool closing;
 
-    internal TrayMenuWindow(nint owner, int x, int y, Action showAbout)
+    internal TrayMenuWindow(nint owner, int x, int y, Action showSettings, Action showAbout)
     {
         this.owner = owner;
         this.x = x;
         this.y = y;
         InitializeComponent();
-        var options = NativeTray.GetTrayOptions();
         var micMute = NativeTray.GetMicMute();
         Commands.ItemsSource = new MenuEntry[]
         {
             micMute < 0
-                ? new MenuEntry(() => { }, "Microphone unavailable", "\uE720", Section: "Microphone", Available: false)
-                : Command(TrayCommand.ToggleMicMute, "Mute microphone", "\uE720", micMute != 0, "Microphone"),
-            Command(TrayCommand.ToggleAutoMute, "Auto-mute on startup and idle", "\uE823",
-                options.HasFlag(TrayOptions.AutoMute)),
-            Command(TrayCommand.ToggleMicRing, "Red mic overlay", "\uE7C8",
-                options.HasFlag(TrayOptions.MicRing), experimental: true),
+                ? new MenuEntry(() => { }, "Microphone unavailable", "\uE720", Available: false)
+                : new MenuEntry(() =>
+                {
+                    // Another app may have already performed the requested action.
+                    if (NativeTray.GetMicMute() == micMute)
+                        NativeTray.ExecuteTrayCommand(owner, TrayCommand.ToggleMicMute, x, y);
+                    NativeTray.FocusTrayIcon();
+                }, micMute == 0 ? "Mute microphone" : "Unmute microphone", "\uE720"),
             new MenuEntry(OpenMicPrivacy, "Microphone privacy settings", "\uE72E", External: true),
-
-            Command(TrayCommand.Configure, "Set balance…", "\uE9E9", section: "Audio balance"),
+            Command(TrayCommand.Configure, "Set balance…", "\uE9E9", startsGroup: true),
             Command(TrayCommand.Restore, "Restore balance", "\uE72C"),
-            Command(TrayCommand.ToggleWindowBalance, "Balance by window position", "\uE7F4",
-                options.HasFlag(TrayOptions.PanWindows)),
-            Command(TrayCommand.ToggleNotifications, "Notify when balance is restored", "\uEA8F",
-                options.HasFlag(TrayOptions.Notify)),
-
-            Command(TrayCommand.ToggleIcon, "Show balance tray icon", "\uE70E",
-                options.HasFlag(TrayOptions.ShowIcon), "Application"),
-            Command(TrayCommand.ToggleStartup, "Start at sign-in", "\uE7E8",
-                options.HasFlag(TrayOptions.Startup)),
+            new MenuEntry(showSettings, "Settings…", "\uE713", StartsGroup: true),
             new MenuEntry(showAbout, "About…", "\uE946"),
             Command(TrayCommand.Exit, "Exit", "\uE8BB")
         };
@@ -68,13 +60,12 @@ public partial class TrayMenuWindow : Window
     }
 
     private MenuEntry Command(TrayCommand command, string label, string icon,
-        bool? isOn = null, string? section = null, bool experimental = false) => new(() =>
+        bool startsGroup = false) => new(() =>
         {
             NativeTray.ExecuteTrayCommand(owner, command, x, y);
-            if (command == TrayCommand.ToggleMicRing) ((App)Application.Current).ApplyMicRingSetting();
             if (command is not (TrayCommand.Configure or TrayCommand.Exit))
                 NativeTray.FocusTrayIcon();
-        }, label, icon, isOn, section, experimental);
+        }, label, icon, startsGroup);
 
     internal void BeginInteraction(nint handle)
     {
@@ -127,10 +118,5 @@ public partial class TrayMenuWindow : Window
     }
 
     private sealed record MenuEntry(Action Invoke, string Label, string Icon,
-        bool? IsOn = null, string? Section = null, bool Experimental = false,
-        bool External = false, bool Available = true)
-    {
-        public string AccessibleName => Label + (Experimental ? ", experimental" : "") +
-            (IsOn switch { true => ", on", false => ", off", null => "" });
-    }
+        bool StartsGroup = false, bool External = false, bool Available = true);
 }

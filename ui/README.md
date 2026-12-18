@@ -36,12 +36,13 @@ The updater lives in `ui/Updates`. To omit it, pass `-DisableReleaseUpdates` to 
 
 ## Check window panning
 
-On Windows, play stereo audio in an app with a visible window and enable **Balance by window position** from the tray menu. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the tray setting off and confirm that playback returns to its previous balance.
+On Windows, play stereo audio in an app with a visible window and enable **Balance by window position** under **Settings… → Audio balance**. Move the window to either side of the primary display's center and listen for the shift. Change the primary display in Windows Settings and check that the neutral point follows it. Turn the setting off and confirm that playback returns to its previous balance.
 
 ## Accessibility requirements
 
 Verify these behaviors on Windows for changes to the tray or balance controls.
 
+- **Settings.** Open Settings from both tray icons and check that only one window opens. Toggle notifications with Space, close with Escape, and reopen to verify the saved setting. Restore the original setting.
 - **Keyboard.** Open the balance panel and commands from the notification area without a mouse. Reach every enabled control with Tab, activate commands with Enter or Space, and dismiss a popup with Escape. Applying or canceling a balance edit should return focus to the tray icon when it is visible.
 - **Screen readers.** With Narrator, verify that controls expose their purpose, sliders expose their values and direction, and tray settings announce their on or off state. Tray commands should expose the UI Automation Invoke pattern.
 - **Status messages.** Trigger an unavailable-output message, a balance restore, and an applied window pan. Verify that the messages are announced without moving focus and that actionable errors stay visible in the balance panel.
