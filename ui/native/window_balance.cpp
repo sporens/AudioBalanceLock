@@ -66,6 +66,8 @@ HWND g_owner = nullptr;
 MoveNotice g_showMoveNotice = nullptr;
 HWINEVENTHOOK g_moveHook = nullptr;
 HWINEVENTHOOK g_dragHook = nullptr;
+HWINEVENTHOOK g_lifetimeHook = nullptr;
+bool g_rematch = false;
 bool g_movePending = false;
 int g_panStrength = 0;
 struct Drag {
@@ -347,6 +349,26 @@ void QueuePositionUpdate() {
     if (!g_movePending) g_movePending = SetTimer(g_owner, MoveTimer, intervalMs, nullptr) != 0;
 }
 
+// A session can start before its top-level window exists, or outlive it.
+// Ignore unrelated processes and defer matching until the event burst ends.
+void CALLBACK WindowLifetime(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LONG child, DWORD, DWORD) {
+    if (!g_owner || !window || object != OBJID_WINDOW || child != CHILDID_SELF || g_rematch) return;
+    DWORD process = 0;
+    for (const auto& session : g_sessions) {
+        if (event == EVENT_OBJECT_DESTROY) {
+            if (session.window != window) continue;
+        } else {
+            if (session.window || !session.active) continue;
+            if (!process) process = WindowProcess(window);
+            if (!process || (session.process != process && session.parentProcess != process)) continue;
+            if (!CanUseWindow(window)) return;
+        }
+        g_rematch = true;
+        QueuePositionUpdate();
+        return;
+    }
+}
+
 void CALLBACK WindowMoved(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD) {
     if (!g_owner || !window || object != OBJID_WINDOW || child != CHILDID_SELF) return;
     bool needsUpdate = false;
@@ -405,6 +427,13 @@ bool Start(HWND owner, int panStrength, MoveNotice showMoveNotice) {
         UnhookWinEvent(g_moveHook);
         return false;
     }
+    g_lifetimeHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, nullptr,
+                                    WindowLifetime, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (!g_lifetimeHook) {
+        UnhookWinEvent(g_dragHook);
+        UnhookWinEvent(g_moveHook);
+        return false;
+    }
     g_owner = owner;
     g_panStrength = panStrength;
     g_showMoveNotice = showMoveNotice;
@@ -416,6 +445,8 @@ void Stop() {
     if (!g_owner) return;
     UnhookWinEvent(g_moveHook);
     UnhookWinEvent(g_dragHook);
+    UnhookWinEvent(g_lifetimeHook);
+    g_rematch = false;
     KillTimer(g_owner, MoveTimer);
     g_owner = nullptr;
     g_showMoveNotice = nullptr;
@@ -449,12 +480,9 @@ void Refresh(IMMDevice* device) {
 }
 
 void UpdatePositions() {
-    const bool dragFinished = g_drag.finished && g_manager;
-    if (dragFinished) {
-        ScanSessions();
-        TrackWindows(g_drag.window);
-    }
-    UpdatePositions(dragFinished);
+    const bool rematch = std::exchange(g_rematch, false) || g_drag.finished;
+    if (rematch) TrackWindows(g_drag.finished ? g_drag.window : nullptr);
+    UpdatePositions(rematch);
 }
 
 void DisplayChanged() {

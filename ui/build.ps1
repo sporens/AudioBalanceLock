@@ -35,7 +35,7 @@ try {
     $nativeArgs = @(
         '-std=c++17', '-Wall', '-Wextra', '-Os', '-shared', '-static', '-s',
         '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
-        'ui/native/main.cpp', 'ui/native/mic_monitor.cpp', 'ui/native/settings.cpp', 'ui/native/window_balance.cpp',
+        'ui/native/main.cpp', 'ui/native/audio_monitor.cpp', 'ui/native/settings.cpp', 'ui/native/window_balance.cpp',
         $resource, '-o', $nativeDll,
         '-lole32', '-lshell32', '-luuid', '-ladvapi32', '-lgdi32', '-ldwmapi', '-lcomctl32'
     )

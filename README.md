@@ -47,6 +47,8 @@ This experiment relies on undocumented Explorer button names. If the match is mi
 
 Use **Show balance tray icon** to hide or restore the balance icon. Choose **Restore balance** to reapply the saved ratio manually. You can also toggle **Notify when balance is restored**. Choose **Exit** to stop the lock. To stop launching at sign-in, turn off **Start at sign-in** before removing or moving the executable.
 
+The app listens for audio device changes and reconnects when the selected output becomes available. Microphone and playback monitoring use Windows notifications without periodic scans.
+
 The app saves settings in `bal.txt` next to the executable. With **Windows default output** selected, the app follows changes to the default output.
 
 Choose **About…** from the tray menu to see your app version, edition, architecture, and .NET runtime. The window links to the GitHub repository and lets you check for updates. Builds without in-app updates link directly to GitHub Releases.
@@ -61,7 +63,7 @@ Window panning layers on top of your saved output balance by reducing the app's 
 
 To adjust the effect, exit the tray app and edit `windowPanStrength=75` in `bal.txt` next to the executable, then relaunch. The number is the maximum percentage reduction of the opposite channel. Use a whole number from `0` for no change to `100` to mute the opposite channel at the far edge. The default is `75`.
 
-The feature follows one window per audio session. It can match hosted windows and audio helper processes to their app window. Windows that share a session also share its balance. Newly playing apps are picked up at the end of a drag or during the next periodic refresh.
+The feature follows one window per audio session. It can match hosted windows and audio helper processes to their app window. Windows that share a session also share its balance. Windows notifies the app when playback sessions start or stop. Audio Balance Lock watches window movement and creation only while this option is enabled.
 
 ### Popup controls
 

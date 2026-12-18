@@ -3,7 +3,7 @@
 #include <commctrl.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
-#include "mic_monitor.h"
+#include "audio_monitor.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <ksmedia.h>
@@ -42,7 +42,6 @@ constexpr UINT kOpenMenuMessage = WM_APP + 3;
 constexpr wchar_t kTrayWindowClass[] = L"AudioBalanceTray";
 constexpr wchar_t kStartupKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kStartupEntry[] = L"AudioBalanceLock";
-constexpr UINT_PTR kAudioTimer = 2;
 NOTIFYICONDATAW g_trayIcon{};
 NOTIFYICONDATAW g_micIcon{};
 bool g_micAdded = false;
@@ -461,7 +460,7 @@ BalanceResult ApplyPreviewBalance() {
 void RefreshAudioEndpoint(HWND owner) {
     const auto device = FindActiveEndpoint(g_settings.output.deviceId);
     if (g_settings.tray.panWindows) WindowBalance::Refresh(device.get());
-    if (SameEndpoint(device.get(), g_currentDevice)) return;
+    if (SameEndpoint(device.get(), g_currentDevice) && CanSetBalance(g_endpointVolume)) return;
 
     CleanupAudio();
     g_preview.targetsLockedDevice = false;
@@ -654,7 +653,7 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     AdoptAudioEndpoint(g_preview.endpoint.get(), g_preview.volume.get(), callback);
     g_settings = std::move(updated);
     EndBalancePreview(false);
-    if (g_settings.tray.panWindows) WindowBalance::Refresh(g_currentDevice);
+    AudioMonitor::SelectOutput(g_settings.output.deviceId, g_settings.tray.panWindows);
     return CommitResult::Success;
 }
 
@@ -906,10 +905,8 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
             break;
         }
-        if (enable)
-            RefreshAudioEndpoint(hwnd);
-        else
-            WindowBalance::Stop();
+        if (!enable) WindowBalance::Stop();
+        AudioMonitor::SelectOutput(g_settings.output.deviceId, enable);
         break;
     }
     case TrayCommand::ToggleMicRing: {
@@ -994,6 +991,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (result == BalanceResult::Failed) {
             CleanupAudio();
             g_preview.targetsLockedDevice = false;
+            AudioMonitor::Reconnect();
         }
         return 0;
     }
@@ -1002,11 +1000,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         WindowBalance::UpdatePositions();
         return 0;
     }
-    if (msg == WM_TIMER && wParam == kAudioTimer) {
+    if (msg == AudioMonitor::PlaybackChanged) {
+        AudioMonitor::AcknowledgePlayback();
         RefreshAudioEndpoint(hwnd);
         return 0;
     }
-    if (msg == MicMonitor::Changed) {
+    if (msg == AudioMonitor::MicChangedMessage) {
         const auto capture = static_cast<Capture>(wParam);
         const int mute = static_cast<int>(lParam);
         const bool changed = capture != g_capture || mute != g_micState;
@@ -1015,7 +1014,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     if (msg == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
-        MicMonitor::Reconnect();
+        AudioMonitor::Reconnect();
     if (msg == WM_DISPLAYCHANGE && g_settings.tray.micRing) g_micChanged();
     if (g_taskbarCreated && msg == g_taskbarCreated) {
         g_iconAdded = false;
@@ -1083,7 +1082,6 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
     }
     RefreshAudioEndpoint(hwnd);
-    SetTimer(hwnd, kAudioTimer, 3000, nullptr);
 
     g_trayIcon.cbSize = sizeof(g_trayIcon);
     g_trayIcon.hWnd = hwnd;
@@ -1107,19 +1105,20 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     g_micIcon.uFlags = g_trayIcon.uFlags;
     g_micIcon.uCallbackMessage = kMicMessage;
     RefreshMicIcon(Capture::Unknown, GetMicMute());
-    MicMonitor::Start(hwnd);
+    if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
+        MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
+                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
     const bool iconVisible = g_settings.tray.showIcon && SetTrayIconVisible(true);
     if (!iconVisible && !startedWithWindows) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);
     }
 
     runApp();
-    MicMonitor::Stop();
+    AudioMonitor::Stop();
     EndBalanceEdit();
     if (g_micAdded) Shell_NotifyIconW(NIM_DELETE, &g_micIcon);
     if (g_micIcon.hIcon) DestroyIcon(g_micIcon.hIcon);
     SetTrayIconVisible(false);
-    KillTimer(hwnd, kAudioTimer);
     WindowBalance::Stop();
     CleanupAudio();
     g_deviceEnumerator.reset();

@@ -1,13 +1,14 @@
-#include "mic_monitor.h"
+#include "audio_monitor.h"
 #include "com_ptr.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <audiopolicy.h>
 #include <atomic>
+#include <mutex>
 #include <new>
 #include <vector>
 
-namespace MicMonitor {
+namespace AudioMonitor {
 namespace {
 
 // The callbacks never wait for the tray thread or call back into Core Audio.
@@ -15,12 +16,14 @@ namespace {
 class Listener final : public IMMNotificationClient, public IAudioEndpointVolumeCallback,
                        public IAudioSessionNotification, public IAudioSessionEvents {
     LONG refs = 1;
+
     struct Pending {
         ComPtr<IAudioSessionControl> control;
         Pending* next;
     };
     std::atomic<Pending*> pending{nullptr};
 public:
+    std::atomic<int> lastMute{-1};
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE reconnect = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE refresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -61,13 +64,17 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override {
         if (flow == eCapture && role == eMultimedia) SetEvent(reconnect);
+        if (flow == eRender && role == eConsole) SetEvent(refresh);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { SetEvent(reconnect); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { SetEvent(reconnect); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { SetEvent(reconnect); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) override { SetEvent(refresh); return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA data) override {
+        if (data && lastMute.exchange(!!data->bMuted) != !!data->bMuted) SetEvent(refresh);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnSessionCreated(IAudioSessionControl* session) override {
         // The enumerator may not include a newly reported session. Keep its
         // reference until the MTA worker can subscribe outside the callback.
@@ -94,27 +101,45 @@ public:
 
 Listener* listener = nullptr;
 HANDLE thread = nullptr;
+std::mutex configLock;
+std::wstring selectedOutput;
+bool watchSessions = false;
+std::atomic<bool> playbackPending{false};
+
+void NotifyPlayback(HWND window) {
+    if (!playbackPending.exchange(true) && !PostMessageW(window, PlaybackChanged, 0, 0))
+        playbackPending = false;
+}
+
+struct ReleaseListener {
+    void operator()(Listener* value) const { value->Release(); }
+};
 
 struct Endpoint {
     // Keep each endpoint's pending sessions separate across device switches.
-    Listener& events;
+    std::unique_ptr<Listener, ReleaseListener> sink{new Listener};
+    Listener& events = *sink;
     bool subscribed = false;
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioSessionManager2> manager;
     std::vector<ComPtr<IAudioSessionControl>> controls;
+    size_t tracked = 0;
 
-    Endpoint(IMMDeviceEnumerator& devices, Listener& sink) : events(sink) {
+    Endpoint(IMMDeviceEnumerator& devices, const std::wstring* output = nullptr) {
         IMMDevice* raw = nullptr;
-        if (FAILED(devices.GetDefaultAudioEndpoint(eCapture, eMultimedia, &raw))) return;
-        ComPtr<IMMDevice> mic(raw);
+        const HRESULT result = !output ? devices.GetDefaultAudioEndpoint(eCapture, eMultimedia, &raw) :
+            output->empty() || *output == L"default" ? devices.GetDefaultAudioEndpoint(eRender, eConsole, &raw) :
+            devices.GetDevice(output->c_str(), &raw);
+        if (FAILED(result)) return;
+        ComPtr<IMMDevice> device(raw);
         IAudioEndpointVolume* v = nullptr;
-        if (SUCCEEDED(mic->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
-                                    reinterpret_cast<void**>(&v)))) {
+        if (!output && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                                  reinterpret_cast<void**>(&v)))) {
             volume.reset(v);
             volume->RegisterControlChangeNotify(&events);
         }
         IAudioSessionManager2* m = nullptr;
-        if (SUCCEEDED(mic->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+        if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
                                     reinterpret_cast<void**>(&m)))) {
             manager.reset(m);
             subscribed = SUCCEEDED(manager->RegisterSessionNotification(&events)) && ReadExisting();
@@ -141,10 +166,9 @@ struct Endpoint {
         return true;
     }
 
-    Capture ReadCapture() {
-        size_t existing = tracked;
+    Capture RefreshSessions() {
         events.Drain(&controls);
-        for (size_t i = existing; i < controls.size();) {
+        for (size_t i = tracked; i < controls.size();) {
             auto& control = controls[i];
             if (FAILED(control->RegisterAudioSessionNotification(&events))) {
                 subscribed = false;
@@ -168,7 +192,6 @@ struct Endpoint {
         tracked = controls.size();
         return result;
     }
-    size_t tracked = 0;
 };
 
 void Watch(HWND window, Listener& events) {
@@ -176,22 +199,49 @@ void Watch(HWND window, Listener& events) {
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(&raw)))) return;
     ComPtr<IMMDeviceEnumerator> devices(raw);
-    devices->RegisterEndpointNotificationCallback(&events);
+    if (FAILED(devices->RegisterEndpointNotificationCallback(&events))) return;
 
-    DWORD wake;
-    do {
-        std::unique_ptr<Listener, void(*)(Listener*)> sink(new Listener, [](Listener* p) { p->Release(); });
-        if (!sink->refresh || !sink->reconnect) break;
-        HANDLE signals[] = {events.stop, events.reconnect, sink->refresh, sink->reconnect};
-        Endpoint endpoint(*devices, *sink);
-        do {
-            const auto capture = endpoint.ReadCapture();
+    std::unique_ptr<Endpoint> mic, playback;
+    // One worker sleeps until a device, mute or session notification arrives.
+    enum Signal { StopWorker, DevicesChanged, OutputChanged, MicChanged, MicLost, SessionsChanged, OutputLost };
+    int previousMute = -1;
+    Capture previousCapture = Capture::Unknown;
+    DWORD wake = DevicesChanged;
+    while (wake != StopWorker && wake != WAIT_FAILED) {
+        if (wake == DevicesChanged || wake == MicLost)
+            mic = std::make_unique<Endpoint>(*devices);
+        if (wake == DevicesChanged || wake == MicLost || wake == MicChanged) {
+            const auto capture = mic->RefreshSessions();
             BOOL muted = FALSE;
-            int mute = endpoint.volume && SUCCEEDED(endpoint.volume->GetMute(&muted)) ? !!muted : -1;
-            PostMessageW(window, Changed, static_cast<WPARAM>(capture), mute);
-            wake = WaitForMultipleObjects(4, signals, FALSE, INFINITE);
-        } while (wake == WAIT_OBJECT_0 + 2);
-    } while (wake == WAIT_OBJECT_0 + 1 || wake == WAIT_OBJECT_0 + 3);
+            int mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
+            mic->events.lastMute.store(mute);
+            if (wake != MicChanged || capture != previousCapture || mute != previousMute) {
+                previousCapture = capture;
+                previousMute = mute;
+                PostMessageW(window, MicChangedMessage, static_cast<WPARAM>(capture), mute);
+            }
+        }
+        if (wake == DevicesChanged || wake == OutputChanged || wake == OutputLost) {
+            std::wstring id;
+            bool enabled;
+            {
+                std::lock_guard<std::mutex> guard(configLock);
+                enabled = watchSessions;
+                id = selectedOutput;
+            }
+            playback.reset();
+            if (enabled) playback = std::make_unique<Endpoint>(*devices, &id);
+        }
+        if (wake != MicChanged && wake != MicLost) {
+            if (playback) playback->RefreshSessions();
+            NotifyPlayback(window);
+        }
+        HANDLE signals[] = {events.stop, events.reconnect, events.refresh,
+                            mic->events.refresh, mic->events.reconnect,
+                            playback ? playback->events.refresh : nullptr,
+                            playback ? playback->events.reconnect : nullptr};
+        wake = WaitForMultipleObjects(playback ? ARRAYSIZE(signals) : SessionsChanged, signals, FALSE, INFINITE);
+    }
     devices->UnregisterEndpointNotificationCallback(&events);
 }
 
@@ -204,7 +254,19 @@ DWORD WINAPI Run(void* window) {
 }
 }
 
-bool Start(HWND window) {
+void AcknowledgePlayback() {
+    playbackPending = false;
+}
+
+void SelectOutput(const std::wstring& output, bool panWindows) {
+    std::lock_guard<std::mutex> guard(configLock);
+    selectedOutput = output;
+    watchSessions = panWindows;
+    if (listener) SetEvent(listener->refresh);
+}
+
+bool Start(HWND window, const std::wstring& output, bool panWindows) {
+    SelectOutput(output, panWindows);
     listener = new Listener;
     if (listener->stop && listener->reconnect && listener->refresh)
         thread = CreateThread(nullptr, 0, Run, window, 0, nullptr);
