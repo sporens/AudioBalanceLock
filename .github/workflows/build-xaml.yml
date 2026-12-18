@@ -7,6 +7,8 @@ on:
     paths:
       - 'ui/**'
       - 'tests/**'
+      - '!ui/**/*.md'
+      - '!tests/**/*.md'
       - 'app.rc'
       - 'app.ico'
       - 'app-resource.h'
@@ -17,6 +19,8 @@ on:
     paths:
       - 'ui/**'
       - 'tests/**'
+      - '!ui/**/*.md'
+      - '!tests/**/*.md'
       - 'app.rc'
       - 'app.ico'
       - 'app-resource.h'
@@ -55,7 +59,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP $archiveName
           $expectedHash = '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412'
           $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archiveName"
-          curl.exe --fail --location --retry 3 --output $archive $url
+          curl.exe --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 --output $archive $url
           if ($LASTEXITCODE) { throw 'Downloading LLVM-MinGW failed.' }
           if ((Get-FileHash -LiteralPath $archive).Hash -ne $expectedHash) {
               throw 'LLVM-MinGW archive checksum mismatch.'
