@@ -15,12 +15,11 @@ struct OutputBalance {
 };
 
 struct TrayPreferences {
-    bool showIcon = true;
+    bool microphoneIcon = false;
     bool notifyOnRestore = true;
     bool panWindows = false;
     bool micRing = false;
     bool autoMute = false;
-    bool showMicIcon = true;
 };
 
 struct Settings {

@@ -15,13 +15,12 @@ internal enum ApplyBalanceResult
 [System.Flags]
 internal enum TrayOptions : uint
 {
-    ShowIcon = 1,
+    MicrophoneIcon = 1,
     Notify = 2,
     Startup = 4,
     PanWindows = 8,
     MicRing = 16,
-    AutoMute = 32,
-    ShowMicIcon = 64
+    AutoMute = 32
 }
 
 internal enum TrayCommand : uint
@@ -29,14 +28,13 @@ internal enum TrayCommand : uint
     Restore = 1,
     Configure = 2,
     Exit = 4,
-    ToggleIcon = 5,
+    SwitchTrayIcon = 5,
     ToggleNotifications = 6,
     ToggleStartup = 7,
     ToggleWindowBalance = 8,
     ToggleMicMute = 9,
     ToggleMicRing = 10,
-    ToggleAutoMute = 11,
-    ToggleMicIcon = 12
+    ToggleAutoMute = 11
 }
 
 internal static class NativeTray

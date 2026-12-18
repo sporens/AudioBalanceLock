@@ -13,12 +13,10 @@ public partial class SettingsWindow : Window
         MaxHeight = SystemParameters.WorkArea.Height;
         var settings = new (CheckBox Control, TrayOptions Flag, TrayCommand Command)[]
         {
-            (ShowMicIcon, TrayOptions.ShowMicIcon, TrayCommand.ToggleMicIcon),
             (AutoMute, TrayOptions.AutoMute, TrayCommand.ToggleAutoMute),
             (MicOverlay, TrayOptions.MicRing, TrayCommand.ToggleMicRing),
             (PanWindows, TrayOptions.PanWindows, TrayCommand.ToggleWindowBalance),
             (Notify, TrayOptions.Notify, TrayCommand.ToggleNotifications),
-            (ShowIcon, TrayOptions.ShowIcon, TrayCommand.ToggleIcon),
             (Startup, TrayOptions.Startup, TrayCommand.ToggleStartup)
         };
 
@@ -29,6 +27,11 @@ public partial class SettingsWindow : Window
             refreshing = true;
             try
             {
+                bool microphone = options.HasFlag(TrayOptions.MicrophoneIcon);
+                Microphone.IsChecked = microphone;
+                Speaker.IsChecked = !microphone;
+                TrayAction.Text = microphone ? "Click the icon to mute or unmute the microphone."
+                                             : "Click the icon to adjust audio balance.";
                 foreach (var (control, flag, _) in settings)
                     control.IsChecked = options.HasFlag(flag);
             }
@@ -37,6 +40,15 @@ public partial class SettingsWindow : Window
                 refreshing = false;
             }
         }
+
+        void SwitchTrayIcon(object sender, RoutedEventArgs e)
+        {
+            if (refreshing) return;
+            NativeTray.ExecuteTrayCommand(owner, TrayCommand.SwitchTrayIcon, 0, 0);
+            Refresh();
+        }
+        Speaker.Checked += SwitchTrayIcon;
+        Microphone.Checked += SwitchTrayIcon;
 
         foreach (var (control, _, command) in settings)
         {
@@ -52,7 +64,7 @@ public partial class SettingsWindow : Window
             control.Checked += Changed;
             control.Unchecked += Changed;
         }
-        Loaded += (_, _) => ShowMicIcon.Focus();
+        Loaded += (_, _) => AutoMute.Focus();
         Activated += (_, _) => Refresh();
         Refresh();
     }
