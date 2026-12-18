@@ -41,6 +41,10 @@ Choose **Settings… → Application → Tray icons** to show **Speaker**, **Mic
 
 Click the microphone icon to mute or unmute the default Windows recording device. A solid red microphone means an app has an active capture session. A hollow microphone means idle. A solid gray microphone means activity is unknown. A white slash with a dark outline means muted. The app listens for Windows notifications about mute, capture sessions, and default microphone changes. It cannot detect requests denied before capture starts or capture on a different input. Right-click the icon to open the same menu. The first command reads **Mute microphone** or **Unmute microphone** depending on the current state. The command is disabled when the default microphone is unavailable.
 
+**Microphone mute lock** applies while Audio Balance Lock runs. With auto-mute off, the app starts with the first available default microphone’s mute state. A different default microphone inherits the current state, so switching while unmuted can unmute the new device.
+
+Muting the default microphone in Windows or another app also locks it muted. If another app tries to unmute it, Audio Balance Lock reapplies mute when Windows reports the change. Use the tray controls or accept the unmute prompt to release the lock. A brief interval of audio may pass before Windows delivers the notification. The lock applies to the recording device, not an app’s internal mute button.
+
 Right-click the tray icon and choose **Settings…** to change preferences. Changes take effect immediately. Press **Done** or **Esc** to close the dialog.
 
 Under **Microphone**, **Auto-mute on startup and idle** mutes the default microphone as soon as you enable it, each time Audio Balance Lock starts, and when the last app stops capturing audio. This also applies during an active call. If no microphone is available at startup or when you enable the option, the app mutes the first default microphone that becomes available. You can still unmute manually while idle. Turning the option off leaves the current mute state unchanged. The option is off by default and saved in `bal.txt`.

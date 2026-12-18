@@ -12,6 +12,9 @@
 namespace AudioMonitor {
 namespace {
 
+// Distinguish our own endpoint writes from external mute notifications.
+constexpr GUID muteContext{0xf2182634, 0x7340, 0x486c, {0x80, 0xf8, 0xad, 0x2e, 0x58, 0x31, 0x71, 0x64}};
+
 // The callbacks never wait for the tray thread or call back into Core Audio.
 // Events stay alive until the last outstanding COM callback has returned.
 class Listener final : public IMMNotificationClient, public IAudioEndpointVolumeCallback,
@@ -25,6 +28,7 @@ class Listener final : public IMMNotificationClient, public IAudioEndpointVolume
     std::atomic<Pending*> pending{nullptr};
 public:
     std::atomic<int> lastMute{-1};
+    std::atomic<bool> externalMute{false};
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE reconnect = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE refresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -73,7 +77,15 @@ public:
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { SetEvent(reconnect); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA data) override {
-        if (data && lastMute.exchange(!!data->bMuted) != !!data->bMuted) SetEvent(refresh);
+        if (data) {
+            const int muted = !!data->bMuted;
+            const int previous = lastMute.exchange(muted);
+            if (previous != muted && !IsEqualGUID(data->guidEventContext, muteContext)) {
+                // Keep a mute even if a second notification arrives before the worker wakes.
+                if (muted && previous == 0) externalMute = true;
+                SetEvent(refresh);
+            }
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnSessionCreated(IAudioSessionControl* session) override {
@@ -102,8 +114,9 @@ public:
 
 Listener* listener = nullptr;
 HANDLE thread = nullptr;
-HANDLE promptAccepted = nullptr;
+HANDLE muteCommand = nullptr;
 HANDLE autoMuteChanged = nullptr;
+std::atomic<int> requestedMute{-1};
 std::atomic<UINT> pendingPrompt{0};
 std::atomic<UINT> acceptedPrompt{0};
 std::mutex promptLock;
@@ -114,25 +127,44 @@ bool watchSessions = false;
 std::atomic<bool> playbackPending{false};
 std::atomic<bool> autoMute{false};
 
-constexpr bool ShouldMute(Capture previous, Capture current, int mute, bool enabled, bool applyNow = false) {
-    if (!enabled || mute == 1) return false;
-    return applyNow || (mute == 0 && previous == Capture::Active && current == Capture::Idle);
-}
+// The first readable microphone provides the baseline. Only a different
+// endpoint inherits an unmuted target over its existing muted state.
+struct MasterMute {
+    int target = -1;
 
-static_assert(ShouldMute(Capture::Unknown, Capture::Idle, 0, true, true));
-static_assert(ShouldMute(Capture::Unknown, Capture::Active, 0, true, true));
-static_assert(ShouldMute(Capture::Idle, Capture::Idle, 0, true, true));
-static_assert(ShouldMute(Capture::Active, Capture::Active, 0, true, true));
-static_assert(!ShouldMute(Capture::Idle, Capture::Idle, 0, false, true));
-static_assert(!ShouldMute(Capture::Idle, Capture::Idle, 1, true, true));
-static_assert(ShouldMute(Capture::Active, Capture::Idle, 0, true));
-static_assert(!ShouldMute(Capture::Active, Capture::Active, 0, true));
-static_assert(!ShouldMute(Capture::Active, Capture::Unknown, 0, true));
-static_assert(!ShouldMute(Capture::Unknown, Capture::Idle, 0, true));
-static_assert(!ShouldMute(Capture::Idle, Capture::Idle, 0, true));
-static_assert(!ShouldMute(Capture::Active, Capture::Idle, 1, true));
-static_assert(!ShouldMute(Capture::Active, Capture::Idle, -1, true));
-static_assert(!ShouldMute(Capture::Active, Capture::Idle, 0, false));
+    constexpr void Observe(int actual, bool switched, bool externalMute, bool idleMute) {
+        if (externalMute || idleMute || (actual == 1 && !switched))
+            target = 1;
+        else if (target < 0)
+            target = actual;
+    }
+
+    constexpr bool NeedsWrite(int actual) const {
+        return target >= 0 && actual >= 0 && target != actual;
+    }
+};
+
+static_assert([] {
+    MasterMute state;
+    state.Observe(0, false, false, false);
+    if (state.target != 0) return false;
+    state.Observe(1, true, false, false);
+    if (!state.NeedsWrite(1)) return false; // Different mic inherits unmuted.
+    state.Observe(1, false, false, false);
+    if (state.NeedsWrite(1)) return false; // External mute wins.
+    state.Observe(0, false, false, false);
+    if (!state.NeedsWrite(0)) return false; // External unmute is corrected.
+    state.Observe(-1, false, false, false);
+    state.Observe(0, true, false, false);
+    return state.NeedsWrite(0) && !state.NeedsWrite(-1);
+}());
+static_assert([] {
+    MasterMute rapid{0}, idle{0}, startup{1};
+    rapid.Observe(0, false, true, false);
+    idle.Observe(0, false, false, true);
+    startup.Observe(0, false, false, false);
+    return rapid.NeedsWrite(0) && idle.NeedsWrite(0) && startup.NeedsWrite(0);
+}());
 
 constexpr bool ShouldAsk(Capture previous, Capture current, int mute) {
     return previous == Capture::Idle && current == Capture::Active && mute == 1;
@@ -158,6 +190,8 @@ struct Endpoint {
     std::unique_ptr<Listener, ReleaseListener> sink{new Listener};
     Listener& events = *sink;
     bool subscribed = false;
+    bool volumeSubscribed = false;
+    std::wstring inputId;
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioSessionManager2> manager;
     std::vector<ComPtr<IAudioSessionControl>> controls;
@@ -173,8 +207,13 @@ struct Endpoint {
         IAudioEndpointVolume* v = nullptr;
         if (!output && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
                                                   reinterpret_cast<void**>(&v)))) {
+            LPWSTR id = nullptr;
+            if (SUCCEEDED(device->GetId(&id))) {
+                inputId = id;
+                CoTaskMemFree(id);
+            }
             volume.reset(v);
-            volume->RegisterControlChangeNotify(&events);
+            volumeSubscribed = SUCCEEDED(volume->RegisterControlChangeNotify(&events));
         }
         IAudioSessionManager2* m = nullptr;
         if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
@@ -186,7 +225,7 @@ struct Endpoint {
 
     ~Endpoint() {
         if (manager) manager->UnregisterSessionNotification(&events);
-        if (volume) volume->UnregisterControlChangeNotify(&events);
+        if (volumeSubscribed) volume->UnregisterControlChangeNotify(&events);
         for (auto& control : controls) control->UnregisterAudioSessionNotification(&events);
     }
 
@@ -264,50 +303,78 @@ void Watch(HWND window, Listener& events) {
     // One worker sleeps until a device, mute or session notification arrives.
     enum Signal {
         StopWorker, DevicesChanged, OutputChanged, MicChanged, MicLost,
-        AutoMuteChanged, Accept, SessionsChanged, OutputLost
+        AutoMuteChanged, Command, SessionsChanged, OutputLost
     };
     int previousMute = -1;
     Capture previousCapture = Capture::Unknown;
     UINT sequence = 0;
-    bool muteOnReady = autoMute.load();
+    MasterMute master{autoMute.load() ? 1 : -1};
+    std::wstring lastInput;
+    bool warnedSubscription = false;
+    int failedTarget = -1;
     DWORD wake = DevicesChanged;
     while (wake != StopWorker && wake != WAIT_FAILED) {
         if (wake == DevicesChanged || wake == MicLost) {
             // A newly bound endpoint starts with a fresh baseline, never an idle edge.
             pendingPrompt = 0;
             previousCapture = Capture::Unknown;
+            if (mic && mic->events.externalMute.exchange(false)) master.target = 1;
             mic = std::make_unique<Endpoint>(*devices);
+            if (mic->volume && !mic->volumeSubscribed && !warnedSubscription)
+                PostMessageW(window, MuteWatchFailed, 0, 0);
+            warnedSubscription = mic->volume && !mic->volumeSubscribed;
         }
-        if (wake == AutoMuteChanged) muteOnReady = autoMute.load();
+        if (wake == AutoMuteChanged && autoMute.load()) master.target = 1;
         if (wake == DevicesChanged || wake == MicLost || wake == MicChanged ||
-            wake == AutoMuteChanged || wake == Accept) {
+            wake == AutoMuteChanged || wake == Command) {
             const auto capture = mic->RefreshSessions();
             BOOL muted = FALSE;
             int mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
-            // Consume startup/enable once a mic is available. Manual unmute then
-            // lasts until the next active-to-idle transition.
-            if (mic->volume && ShouldMute(previousCapture, capture, mute, autoMute.load(), muteOnReady)) {
-                if (SUCCEEDED(mic->volume->SetMute(TRUE, nullptr))) mute = 1;
-                else PostMessageW(window, AutoMuteFailed, 0, 0);
-            }
-            if (mic->volume) muteOnReady = false;
-            // Only accept an answer for the same uninterrupted muted capture.
-            // Recheck on the audio thread before writing to the original endpoint.
+            // Seed the callback filter once. Overwriting a concurrent callback
+            // here could suppress the next external change.
+            int unknown = -1;
+            mic->events.lastMute.compare_exchange_strong(unknown, mute);
+            // Device events also fire for unrelated hardware. Reopening the
+            // same input is not permission to override a new external mute.
+            const bool switched = mute >= 0 && !lastInput.empty() && !mic->inputId.empty()
+                                  && lastInput != mic->inputId;
+            if (mute >= 0 && lastInput != mic->inputId) lastInput = mic->inputId;
+            const bool idleMute = autoMute.load() && previousCapture == Capture::Active
+                                  && capture == Capture::Idle;
+            master.Observe(mute, switched, mic->events.externalMute.exchange(false), idleMute);
             if (capture != Capture::Active || mute != 1) pendingPrompt = 0;
-            else if (ShouldAsk(previousCapture, capture, mute)) {
+            if (wake == Command) {
+                const int request = requestedMute.exchange(-1);
+                UINT answer = acceptedPrompt.exchange(0);
+                if (request >= 0 && (request == 1 || mute >= 0)) {
+                    master.target = request;
+                    pendingPrompt = 0;
+                } else if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
+                    // The same uninterrupted muted capture is still active.
+                    master.target = 0;
+                }
+            }
+
+            if (master.NeedsWrite(mute)) {
+                if (SUCCEEDED(mic->volume->SetMute(master.target, &muteContext))) {
+                    mute = master.target;
+                } else {
+                    if (failedTarget != master.target) {
+                        failedTarget = master.target;
+                        PostMessageW(window, MuteFailed, master.target, 0);
+                    }
+                    // Never retry an unsuccessful unmute on a future device.
+                    if (master.target == 0) master.target = 1;
+                }
+            }
+            if (mute == master.target) failedTarget = -1;
+            if (mute != 1) pendingPrompt = 0;
+            else if (master.target == 1 && ShouldAsk(previousCapture, capture, mute)) {
                 auto ids = mic->ActiveProcesses();
                 std::lock_guard<std::mutex> guard(promptLock);
                 promptProcesses = std::move(ids);
                 pendingPrompt = ++sequence;
             }
-            if (wake == Accept) {
-                UINT answer = acceptedPrompt.exchange(0);
-                if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
-                    if (SUCCEEDED(mic->volume->SetMute(FALSE, nullptr))) mute = 0;
-                    else PostMessageW(window, UnmuteFailed, 0, 0);
-                }
-            }
-            mic->events.lastMute.store(mute);
             if (wake != MicChanged || capture != previousCapture || mute != previousMute) {
                 previousCapture = capture;
                 previousMute = mute;
@@ -330,7 +397,7 @@ void Watch(HWND window, Listener& events) {
             NotifyPlayback(window);
         }
         HANDLE signals[] = {events.stop, events.reconnect, events.refresh,
-                            mic->events.refresh, mic->events.reconnect, autoMuteChanged, promptAccepted,
+                            mic->events.refresh, mic->events.reconnect, autoMuteChanged, muteCommand,
                             playback ? playback->events.refresh : nullptr,
                             playback ? playback->events.reconnect : nullptr};
         wake = WaitForMultipleObjects(playback ? ARRAYSIZE(signals) : SessionsChanged, signals, FALSE, INFINITE);
@@ -359,10 +426,16 @@ int PromptProcesses(UINT token, DWORD* ids, int capacity) {
     return count;
 }
 
+void SetMicMute(bool muted) {
+    if (!muteCommand) return;
+    requestedMute = muted;
+    SetEvent(muteCommand);
+}
+
 void AcceptPrompt(UINT token) {
-    if (!token || !promptAccepted || token != pendingPrompt.load()) return;
+    if (!token || !muteCommand || token != pendingPrompt.load()) return;
     acceptedPrompt = token;
-    SetEvent(promptAccepted);
+    SetEvent(muteCommand);
 }
 
 void SetAutoMute(bool enabled) {
@@ -383,9 +456,9 @@ void SelectOutput(const std::wstring& output, bool panWindows) {
 bool Start(HWND window, const std::wstring& output, bool panWindows) {
     SelectOutput(output, panWindows);
     listener = new Listener;
-    promptAccepted = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    muteCommand = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     autoMuteChanged = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (autoMuteChanged && promptAccepted && listener->stop && listener->reconnect && listener->refresh)
+    if (autoMuteChanged && muteCommand && listener->stop && listener->reconnect && listener->refresh)
         thread = CreateThread(nullptr, 0, Run, window, 0, nullptr);
     if (!thread) { Stop(); return false; }
     return true;
@@ -404,8 +477,8 @@ void Stop() {
     }
     if (autoMuteChanged) CloseHandle(autoMuteChanged);
     autoMuteChanged = nullptr;
-    if (promptAccepted) CloseHandle(promptAccepted);
-    promptAccepted = nullptr;
+    if (muteCommand) CloseHandle(muteCommand);
+    muteCommand = nullptr;
     if (listener) listener->Release();
     listener = nullptr;
 }

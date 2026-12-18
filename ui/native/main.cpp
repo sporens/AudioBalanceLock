@@ -317,29 +317,6 @@ ComPtr<IAudioEndpointVolume> OpenEndpointVolume(IMMDevice& device) {
     return ComPtr<IAudioEndpointVolume>(volume);
 }
 
-ComPtr<IMMDevice> DefaultMic() {
-    auto* devices = DeviceEnumerator();
-    if (!devices) return {};
-
-    IMMDevice* device = nullptr;
-    // eMultimedia is the default microphone used by the Windows Sound settings.
-    const HRESULT found = devices->GetDefaultAudioEndpoint(eCapture, eMultimedia, &device);
-    if (FAILED(found)) {
-        // Missing devices are routine. Reopen the enumerator on the next lookup after other errors.
-        if (found != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) g_deviceEnumerator.reset();
-        return {};
-    }
-    ComPtr<IMMDevice> endpoint(device);
-    DWORD state = 0;
-    if (FAILED(endpoint->GetState(&state)) || state != DEVICE_STATE_ACTIVE) return {};
-    return endpoint;
-}
-
-ComPtr<IAudioEndpointVolume> FindMicVolume() {
-    auto mic = DefaultMic();
-    return mic ? OpenEndpointVolume(*mic) : ComPtr<IAudioEndpointVolume>{};
-}
-
 VolumeCallback* RegisterVolumeCallback(HWND hwnd, IAudioEndpointVolume* volume) {
     auto* callback = new (std::nothrow) VolumeCallback(hwnd, ++g_callbackGeneration);
     if (!callback || FAILED(volume->RegisterControlChangeNotify(callback))) {
@@ -809,10 +786,7 @@ BALANCE_EXPORT UINT GetTrayOptions() {
 }
 
 BALANCE_EXPORT int GetMicMute() {
-    const auto volume = FindMicVolume();
-    BOOL mute = FALSE;
-    if (!volume || FAILED(volume->GetMute(&mute))) return -1;
-    return mute ? 1 : 0;
+    return g_micState;
 }
 
 HICON CreateMicIcon(int state, Capture capture) {
@@ -965,20 +939,11 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     }
-    case TrayCommand::ToggleMicMute: {
-        const auto volume = FindMicVolume();
-        BOOL mute = FALSE;
-        if (!volume || FAILED(volume->GetMute(&mute))) {
-            MessageBoxW(hwnd, L"The default microphone is unavailable or could not be updated.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
-            break;
-        }
-        if (FAILED(volume->SetMute(!mute, nullptr))) {
-            MessageBoxW(hwnd, L"Windows could not change the microphone mute state.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
-        }
+    case TrayCommand::ToggleMicMute:
+        if (g_micState >= 0) AudioMonitor::SetMicMute(g_micState == 0);
+        else MessageBoxW(hwnd, L"The default microphone is unavailable.",
+                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
-    }
     }
 }
 
@@ -1054,9 +1019,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RefreshAudioEndpoint(hwnd);
         return 0;
     }
-    if (msg == AudioMonitor::UnmuteFailed || msg == AudioMonitor::AutoMuteFailed) {
-        const auto message = msg == AudioMonitor::AutoMuteFailed
-            ? L"Windows could not automatically mute the microphone."
+    if (msg == AudioMonitor::MuteWatchFailed) {
+        MessageBoxW(hwnd, L"Windows microphone notifications are unavailable. The mute lock may miss changes.",
+                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        return 0;
+    }
+    if (msg == AudioMonitor::MuteFailed) {
+        const auto message = wParam
+            ? L"Windows could not mute the microphone. It may still be live."
             : L"Windows could not unmute the microphone.";
         MessageBoxW(hwnd, message, L"Audio Balance Lock",
                     MB_OK | MB_ICONWARNING | MB_TOPMOST);
@@ -1150,7 +1120,6 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                                                  IMAGE_ICON, iconWidth, iconHeight, 0));
     }
     g_speaker.data.hIcon = trayImage ? trayImage : LoadIconW(nullptr, IDI_APPLICATION);
-    g_micState = GetMicMute();
     AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
     if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
         MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
