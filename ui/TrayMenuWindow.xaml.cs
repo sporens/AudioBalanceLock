@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -26,7 +27,8 @@ public partial class TrayMenuWindow : Window
         var micMute = NativeTray.GetMicMute();
         var entries = new List<MenuEntry>
         {
-            Command(TrayCommand.Restore, "Restore balance", "\uE72C"),
+            new MenuEntry(OpenMicPrivacy, "Open microphone privacy settings", "\uE72E"),
+            Command(TrayCommand.Restore, "Restore balance", "\uE72C", startsGroup: true),
             Command(TrayCommand.Configure, "Set balance…", "\uE713"),
             Setting(TrayCommand.ToggleIcon, "Show balance tray icon", options.HasFlag(TrayOptions.ShowIcon), true),
             Setting(TrayCommand.ToggleNotifications, "Notify when balance is restored",
@@ -41,11 +43,28 @@ public partial class TrayMenuWindow : Window
             entries.Add(new MenuEntry(() => { }, "Microphone unavailable", "", Available: false));
         entries.Add(Setting(TrayCommand.ToggleAutoMute, "Auto-mute when mic goes idle",
             options.HasFlag(TrayOptions.AutoMute)));
-        entries.Add(Setting(TrayCommand.ToggleMicRing, "Mic ring (experimental)",
+        entries.Add(Setting(TrayCommand.ToggleMicRing, "Red mic overlay (experimental)",
             options.HasFlag(TrayOptions.MicRing)));
         entries.Add(new MenuEntry(showAbout, "About…", "\uE946", StartsGroup: true));
         entries.Add(Command(TrayCommand.Exit, "Exit", "\uE8BB"));
         Commands.ItemsSource = entries;
+    }
+
+    private static void OpenMicPrivacy()
+    {
+        try
+        {
+            using var settings = Process.Start(new ProcessStartInfo("ms-settings:privacy-microphone")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("Could not open microphone settings: {0}", error);
+            MessageBox.Show("Open Settings, then Privacy & security, then Microphone.",
+                "Could not open microphone privacy settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private MenuEntry Setting(TrayCommand command, string label, bool enabled, bool startsGroup = false)

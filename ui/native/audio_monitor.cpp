@@ -101,6 +101,9 @@ public:
 
 Listener* listener = nullptr;
 HANDLE thread = nullptr;
+HANDLE promptAccepted = nullptr;
+std::atomic<UINT> pendingPrompt{0};
+std::atomic<UINT> acceptedPrompt{0};
 std::mutex configLock;
 std::wstring selectedOutput;
 bool watchSessions = false;
@@ -119,6 +122,16 @@ static_assert(!ShouldMute(Capture::Idle, Capture::Idle, 0, true));
 static_assert(!ShouldMute(Capture::Active, Capture::Idle, 1, true));
 static_assert(!ShouldMute(Capture::Active, Capture::Idle, -1, true));
 static_assert(!ShouldMute(Capture::Active, Capture::Idle, 0, false));
+
+constexpr bool ShouldAsk(Capture previous, Capture current, int mute) {
+    return previous == Capture::Idle && current == Capture::Active && mute == 1;
+}
+
+static_assert(ShouldAsk(Capture::Idle, Capture::Active, 1));
+static_assert(!ShouldAsk(Capture::Active, Capture::Active, 1));
+static_assert(!ShouldAsk(Capture::Unknown, Capture::Active, 1));
+static_assert(!ShouldAsk(Capture::Idle, Capture::Active, 0));
+static_assert(!ShouldAsk(Capture::Idle, Capture::Active, -1));
 
 void NotifyPlayback(HWND window) {
     if (!playbackPending.exchange(true) && !PostMessageW(window, PlaybackChanged, 0, 0))
@@ -220,17 +233,19 @@ void Watch(HWND window, Listener& events) {
 
     std::unique_ptr<Endpoint> mic, playback;
     // One worker sleeps until a device, mute or session notification arrives.
-    enum Signal { StopWorker, DevicesChanged, OutputChanged, MicChanged, MicLost, SessionsChanged, OutputLost };
+    enum Signal { StopWorker, DevicesChanged, OutputChanged, MicChanged, MicLost, Accept, SessionsChanged, OutputLost };
     int previousMute = -1;
     Capture previousCapture = Capture::Unknown;
+    UINT sequence = 0;
     DWORD wake = DevicesChanged;
     while (wake != StopWorker && wake != WAIT_FAILED) {
         if (wake == DevicesChanged || wake == MicLost) {
             // A newly bound endpoint starts with a fresh baseline, never an idle edge.
+            pendingPrompt = 0;
             previousCapture = Capture::Unknown;
             mic = std::make_unique<Endpoint>(*devices);
         }
-        if (wake == DevicesChanged || wake == MicLost || wake == MicChanged) {
+        if (wake == DevicesChanged || wake == MicLost || wake == MicChanged || wake == Accept) {
             const auto capture = mic->RefreshSessions();
             BOOL muted = FALSE;
             int mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
@@ -238,6 +253,17 @@ void Watch(HWND window, Listener& events) {
             if (ShouldMute(previousCapture, capture, mute, autoMute.load()) &&
                 SUCCEEDED(mic->volume->SetMute(TRUE, nullptr)))
                 mute = 1;
+            // Only accept an answer for the same uninterrupted muted capture.
+            // Recheck on the audio thread before writing to the original endpoint.
+            if (capture != Capture::Active || mute != 1) pendingPrompt = 0;
+            else if (ShouldAsk(previousCapture, capture, mute)) pendingPrompt = ++sequence;
+            if (wake == Accept) {
+                UINT answer = acceptedPrompt.exchange(0);
+                if (answer && pendingPrompt.compare_exchange_strong(answer, 0)) {
+                    if (SUCCEEDED(mic->volume->SetMute(FALSE, nullptr))) mute = 0;
+                    else PostMessageW(window, UnmuteFailed, 0, 0);
+                }
+            }
             mic->events.lastMute.store(mute);
             if (wake != MicChanged || capture != previousCapture || mute != previousMute) {
                 previousCapture = capture;
@@ -256,12 +282,12 @@ void Watch(HWND window, Listener& events) {
             playback.reset();
             if (enabled) playback = std::make_unique<Endpoint>(*devices, &id);
         }
-        if (wake != MicChanged && wake != MicLost) {
+        if (wake != MicChanged && wake != MicLost && wake != Accept) {
             if (playback) playback->RefreshSessions();
             NotifyPlayback(window);
         }
         HANDLE signals[] = {events.stop, events.reconnect, events.refresh,
-                            mic->events.refresh, mic->events.reconnect,
+                            mic->events.refresh, mic->events.reconnect, promptAccepted,
                             playback ? playback->events.refresh : nullptr,
                             playback ? playback->events.reconnect : nullptr};
         wake = WaitForMultipleObjects(playback ? ARRAYSIZE(signals) : SessionsChanged, signals, FALSE, INFINITE);
@@ -276,6 +302,16 @@ DWORD WINAPI Run(void* window) {
     }
     return 0;
 }
+}
+
+UINT PendingPrompt() {
+    return pendingPrompt.load();
+}
+
+void AcceptPrompt(UINT token) {
+    if (!token || !promptAccepted || token != pendingPrompt.load()) return;
+    acceptedPrompt = token;
+    SetEvent(promptAccepted);
 }
 
 void SetAutoMute(bool enabled) {
@@ -296,7 +332,8 @@ void SelectOutput(const std::wstring& output, bool panWindows) {
 bool Start(HWND window, const std::wstring& output, bool panWindows) {
     SelectOutput(output, panWindows);
     listener = new Listener;
-    if (listener->stop && listener->reconnect && listener->refresh)
+    promptAccepted = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (promptAccepted && listener->stop && listener->reconnect && listener->refresh)
         thread = CreateThread(nullptr, 0, Run, window, 0, nullptr);
     if (!thread) { Stop(); return false; }
     return true;
@@ -313,6 +350,8 @@ void Stop() {
         CloseHandle(thread);
         thread = nullptr;
     }
+    if (promptAccepted) CloseHandle(promptAccepted);
+    promptAccepted = nullptr;
     if (listener) listener->Release();
     listener = nullptr;
 }

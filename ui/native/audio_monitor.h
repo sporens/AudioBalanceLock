@@ -8,7 +8,10 @@ namespace AudioMonitor {
 // The message carries Capture in wParam and mute (-1, 0, 1) in lParam.
 constexpr UINT MicChangedMessage = WM_APP + 5;
 constexpr UINT PlaybackChanged = WM_APP + 6;
+constexpr UINT UnmuteFailed = WM_APP + 7;
 bool Start(HWND window, const std::wstring& output, bool panWindows);
+UINT PendingPrompt();
+void AcceptPrompt(UINT token);
 void SetAutoMute(bool enabled);
 void SelectOutput(const std::wstring& output, bool panWindows);
 void AcknowledgePlayback();

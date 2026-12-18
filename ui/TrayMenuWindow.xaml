@@ -1,7 +1,7 @@
 <Window x:Class="AudioBalanceLock.TrayMenuWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Audio Balance Lock menu" Width="290" SizeToContent="Height"
+        Title="Audio Balance Lock menu" Width="310" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" ResizeMode="NoResize" Topmost="True"
         UseLayoutRounding="True" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14"

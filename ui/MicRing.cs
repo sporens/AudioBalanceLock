@@ -7,21 +7,15 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Media.Imaging;
 
 namespace AudioBalanceLock;
 
 // Experimental. Explorer's XAML names are private and may change between builds.
 internal sealed class MicRing : Window
 {
-    private readonly Grid slash = new()
-    {
-        Children =
-        {
-            new Line { X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.Black, StrokeThickness = 6 },
-            new Line { X1 = 4, Y1 = 4, X2 = 24, Y2 = 24, Stroke = Brushes.White, StrokeThickness = 3 }
-        }
-    };
+    private readonly Image icon = new() { Stretch = Stretch.Uniform };
+    private int displayedMute = -1;
     private bool enabled;
     private TaskbarWatch? watch;
     private Rect target;
@@ -36,18 +30,8 @@ internal sealed class MicRing : Window
         ShowInTaskbar = false;
         Topmost = true;
         Width = Height = 28;
-        var grid = new Grid();
-        // Windows passes zero-alpha pixels in layered windows through to Explorer.
-        // Keep the glyph visible while making the entire circle a mouse target.
-        grid.Children.Add(new Ellipse
-        {
-            Stroke = Brushes.Red,
-            StrokeThickness = 4,
-            Fill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
-        });
-        grid.Children.Add(slash);
-        Content = new Viewbox { Child = grid };
-        grid.Width = grid.Height = 28;
+        // The same icon as the tray, with transparent corners for shell access.
+        Content = icon;
         MouseLeftButtonUp += (_, _) => ClickRing(false);
         MouseRightButtonUp += (_, _) => ClickRing(true);
         Closed += (_, _) => watch?.Stop();
@@ -76,16 +60,23 @@ internal sealed class MicRing : Window
             RestoreIcon();
             return;
         }
-        slash.Visibility = mute == 1 ? Visibility.Visible : Visibility.Hidden;
+        UpdateIcon(mute);
         if (watch == null) watch = new TaskbarWatch(this);
         else watch.Signal();
+    }
+
+    private void UpdateIcon(int mute)
+    {
+        if (displayedMute == mute) return;
+        icon.Source = Imaging.CreateBitmapSourceFromHIcon(NativeTray.CurrentMicIcon(),
+            Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+        displayedMute = mute;
     }
 
     private void ClickRing(bool menu)
     {
         if (!IsVisible || target.IsEmpty) return;
         NativeTray.MicRingClick(menu, (int)target.Right, (int)target.Top);
-        slash.Visibility = NativeTray.ActiveMicMute() == 1 ? Visibility.Visible : Visibility.Hidden;
     }
 
     private void RestoreIcon()
@@ -107,7 +98,7 @@ internal sealed class MicRing : Window
                 RestoreIcon();
                 return;
             }
-            slash.Visibility = mute == 1 ? Visibility.Visible : Visibility.Hidden;
+            UpdateIcon(mute);
             if (IsVisible && bounds == target)
             {
                 NativeTray.SetMicDecorated(true);

@@ -10,6 +10,8 @@ namespace AudioBalanceLock;
 public partial class App : Application
 {
     private MicRing? micRing;
+    private MicPrompt? micPrompt;
+    private uint lastPrompt;
     private BalanceWindow? balanceWindow;
     private BalanceNotice? restoreNotice;
     private BalanceNotice? moveNotice;
@@ -27,9 +29,31 @@ public partial class App : Application
         app.Startup += (_, _) => app.ApplyMicRingSetting();
         int result = NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
             app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice,
-            () => app.micRing?.Refresh());
+            app.MicrophoneChanged);
         // The tray has finished cleaning up and released the single-instance mutex.
         return result == 0 && app.restartRequested ? Relaunch() : result;
+    }
+
+    private void MicrophoneChanged()
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        try
+        {
+            micRing?.Refresh();
+            uint token = NativeTray.PendingMicPrompt();
+            if (token == lastPrompt) return;
+            lastPrompt = token;
+            micPrompt?.Close();
+            if (token == 0) return;
+            var prompt = new MicPrompt(() => NativeTray.AcceptMicPrompt(token));
+            prompt.Closed += (_, _) => micPrompt = null;
+            micPrompt = prompt;
+            prompt.Show();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError("Could not update the microphone UI: {0}", error);
+        }
     }
 
     internal void ApplyMicRingSetting()

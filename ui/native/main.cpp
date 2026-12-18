@@ -826,11 +826,23 @@ void RefreshMicIcon(Capture capture, int state) {
     }
 }
 
-// Only the app's own icon is removed. Explorer retains its privacy button.
+BALANCE_EXPORT UINT PendingMicPrompt() {
+    return AudioMonitor::PendingPrompt();
+}
+
+BALANCE_EXPORT void AcceptMicPrompt(UINT token) {
+    AudioMonitor::AcceptPrompt(token);
+}
+
+BALANCE_EXPORT HICON CurrentMicIcon() {
+    return g_micIcon.hIcon;
+}
+
 BALANCE_EXPORT int ActiveMicMute() {
     return g_capture == Capture::Active ? g_micState : -1;
 }
 
+// Only the app's own icon is removed. Explorer retains its privacy button.
 BALANCE_EXPORT void SetMicDecorated(BOOL decorated) {
     g_micDecorated = decorated && ActiveMicMute() >= 0;
     if (g_micDecorated && g_micAdded) {
@@ -1005,12 +1017,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RefreshAudioEndpoint(hwnd);
         return 0;
     }
+    if (msg == AudioMonitor::UnmuteFailed) {
+        MessageBoxW(hwnd, L"Windows could not unmute the microphone.", L"Audio Balance Lock",
+                    MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        return 0;
+    }
     if (msg == AudioMonitor::MicChangedMessage) {
         const auto capture = static_cast<Capture>(wParam);
         const int mute = static_cast<int>(lParam);
-        const bool changed = capture != g_capture || mute != g_micState;
         RefreshMicIcon(capture, mute);
-        if (changed && g_settings.tray.micRing) g_micChanged();
+        g_micChanged();
         return 0;
     }
     if (msg == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
