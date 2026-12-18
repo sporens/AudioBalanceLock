@@ -21,12 +21,15 @@ def sample(x, y, color, muted):
     # Windows uses the full 16-pixel height, a thin U-shaped support and
     # a short vertical stem without a horizontal foot.
     x = abs(x - 8)
-    capsule = hypot(x, y - max(3, min(7.5, y))) - 2.5
+    capsule = hypot(x, y - max(3, min(8, y))) - 2.5
     if color == COLORS["idle"]:
         capsule = abs(capsule)
-    support = abs(hypot(x, y - 7.5) - 5.5) if y >= 7.5 else hypot(x - 5.5, y - 7.5)
-    stem = hypot(x, y - max(13, min(15.5, y)))
-    distance = min(capsule, support, stem)
+    if y >= 8.5:
+        support = abs(hypot(x, y - 8.5) - 5)
+    else:
+        support = hypot(x - 5, max(0, 7.5 - y))
+    stem = hypot(x, y - max(13.5, min(15.5, y)))
+    distance = min(capsule, min(support, stem) - 0.08)
     if distance <= 0.5:
         return color
     # Keep the white idle outline legible on a light taskbar.
