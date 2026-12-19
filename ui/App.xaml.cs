@@ -32,7 +32,8 @@ public partial class App : Application
         app.Startup += (_, _) => app.ApplyMicRingSetting();
         int result = NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
             app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice,
-            app.MicrophoneChanged, app.ShowNativeWarning);
+            app.MicrophoneChanged, app.ShowNativeWarning,
+            () => app.Dispatcher.BeginInvoke(new Action(TrayPlacement.OnFirstDisplay)));
         // The tray has finished cleaning up and released the single-instance mutex.
         if (result != 0 || !app.restartRequested) return result;
         int exitCode = Relaunch();

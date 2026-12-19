@@ -198,9 +198,6 @@ internal static partial class Program
         settings.AllMicrophones.IsChecked = false;
         if (NativeTray.Options.HasFlag(TrayOptions.AllMicrophones)) throw new Exception("Scope was not saved.");
         settings.AllMicrophones.IsChecked = true;
-        settings.MoveMic.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (!settings.MoveMic.IsEnabled || !settings.MoveStatus.Text.Contains("main taskbar"))
-            throw new Exception("Missing icon should give placement guidance.");
         if (settings.MuteGlow.IsChecked != false) throw new Exception("Glow should start disabled.");
         settings.MuteGlow.IsChecked = true;
         if (!NativeTray.Options.HasFlag(TrayOptions.MuteGlow)) throw new Exception("Glow was not saved.");

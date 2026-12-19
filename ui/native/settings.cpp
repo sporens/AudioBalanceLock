@@ -24,6 +24,8 @@ void ReadOption(const std::wstring& line, Settings& settings) {
     if (value >> extra) return;
     if (name == L"windowPanStrength" && first >= 0 && first <= 100)
         settings.windowPanStrength = first;
+    else if (name == L"micPlacementAttempted" && first == 1)
+        settings.tray.micPlacementAttempted = true;
     // Keep the original key for existing installations.
     else if (name == L"muteOutline" && (first == 0 || first == 1))
         settings.tray.muteGlow = first != 0;
@@ -99,12 +101,13 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
     if (file) {
         const auto& output = settings.output;
         const auto& tray = settings.tray;
-        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d %d %d\nwindowPanStrength=%d\nunmutePrompts=%d\nmuteShortcut=%u %u\nallMicrophones=%d\nmuteOutline=%d\n",
+        saved = fwprintf(file, L"%ls %f %f %d %d %d %d %d %d %d\nwindowPanStrength=%d\nunmutePrompts=%d\nmuteShortcut=%u %u\nallMicrophones=%d\nmuteOutline=%d\nmicPlacementAttempted=%d\n",
                          output.deviceId.c_str(), output.left, output.right,
                          static_cast<int>(tray.icons), tray.notifyOnRestore ? 1 : 0, output.rearBalance,
                          output.fade, tray.panWindows ? 1 : 0, tray.micRing ? 1 : 0,
                          tray.autoMute ? 1 : 0, settings.windowPanStrength, tray.unmutePrompts ? 1 : 0,
-                         tray.muteModifiers, tray.muteKey, tray.allMicrophones ? 1 : 0, tray.muteGlow ? 1 : 0) >= 0
+                         tray.muteModifiers, tray.muteKey, tray.allMicrophones ? 1 : 0, tray.muteGlow ? 1 : 0,
+                         tray.micPlacementAttempted ? 1 : 0) >= 0
             && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }

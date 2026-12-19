@@ -9,10 +9,6 @@ inline int BalancePosition(float left, float right) {
     return peak > 0.0f ? static_cast<int>(std::lround(100.0f * (right - left) / peak)) : 0;
 }
 
-inline int ChannelPercent(float level) {
-    return static_cast<int>(std::lround(std::clamp(level, 0.0f, 1.0f) * 100.0f));
-}
-
 // At zero volume the endpoint has no measurable ratio. Only then use the slider.
 inline std::wstring BalanceTip(int sliderPosition, float left, float right, bool muted) {
     const int position = left > 0 || right > 0 ? BalancePosition(left, right) : sliderPosition;
@@ -23,6 +19,5 @@ inline std::wstring BalanceTip(int sliderPosition, float left, float right, bool
         text += std::to_wstring(std::abs(position)) + L"%";
     }
     if (muted) text += L" (muted)";
-    return text + L"\nLeft " + std::to_wstring(ChannelPercent(left)) +
-           L"%    Right " + std::to_wstring(ChannelPercent(right)) + L"%";
+    return text;
 }

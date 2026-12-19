@@ -18,6 +18,7 @@
 #include "../../app-resource.h"
 #include "com_ptr.h"
 #include "balance_tip.h"
+#include "balance_wheel.h"
 #include "settings.h"
 #include "mute_glow.h"
 #include "window_balance.h"
@@ -35,6 +36,7 @@ int g_lockedRearChannel = -1;
 IAudioEndpointVolume* g_endpointVolume = nullptr;
 IMMDevice* g_currentDevice = nullptr;
 ComPtr<IMMDeviceEnumerator> g_deviceEnumerator;
+constexpr UINT kPlaceMic = WM_APP + 11;
 constexpr UINT kMicMessage = WM_APP + 4;
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRestoreMessage = WM_APP + 2;
@@ -109,6 +111,7 @@ ShowPopupCallback g_showTrayPopup = nullptr;
 ShowNoticeCallback g_showRestoreNotice = nullptr;
 WindowBalance::MoveNotice g_showMoveNotice = nullptr;
 AppCallback g_micChanged = nullptr;
+AppCallback g_placeMic = nullptr;
 AppCallback g_shutdownApp = nullptr;
 HINSTANCE g_nativeModule = nullptr;
 
@@ -502,6 +505,84 @@ void RefreshBalanceTip(bool registering = false) {
         if (!Shell_NotifyIconW(NIM_MODIFY, &update)) return;
     }
     lstrcpynW(g_speaker.data.szTip, tip.c_str(), ARRAYSIZE(g_speaker.data.szTip));
+}
+
+namespace TrayWheel {
+constexpr UINT Adjust = WM_APP + 10;
+constexpr UINT_PTR SaveTimer = 4;
+HHOOK hook = nullptr;
+RECT bounds{};
+HWND surface = nullptr;
+BalanceWheel wheel;
+bool dirty = false;
+
+void Stop() {
+    if (hook) UnhookWindowsHookEx(hook);
+    hook = nullptr;
+    wheel = {};
+}
+
+// Explorer forwards hover notifications but not wheel deltas. Listen only
+// during a Balance hover. Keep shell, audio and disk calls out of the hook.
+LRESULT CALLBACK Mouse(int code, WPARAM message, LPARAM data) {
+    if (code == HC_ACTION && hook) {
+        const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+        if (!PtInRect(&bounds, mouse.pt)) {
+            Stop();
+        } else if (message == WM_MOUSEWHEEL) {
+            if (GetAncestor(WindowFromPoint(mouse.pt), GA_ROOT) != surface) {
+                Stop();
+            } else if (g_endpointVolume && g_balanceDevices.empty()) {
+                const int steps = wheel.Steps(GET_WHEEL_DELTA_WPARAM(mouse.mouseData));
+                if (!steps || PostMessageW(g_speaker.data.hWnd, Adjust, static_cast<WPARAM>(steps),
+                                           MAKELPARAM(mouse.pt.x, mouse.pt.y))) return 1;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, message, data);
+}
+
+void Hover() {
+    if (hook) return;
+    POINT point{};
+    if (!g_speaker.Bounds(bounds) || !GetCursorPos(&point) || !PtInRect(&bounds, point)) return;
+    surface = GetAncestor(WindowFromPoint(point), GA_ROOT);
+    if (surface) hook = SetWindowsHookExW(WH_MOUSE_LL, Mouse, g_nativeModule, 0);
+}
+
+void Flush(HWND owner) {
+    if (!dirty) return;
+    KillTimer(owner, SaveTimer);
+    dirty = false;
+    if (!SaveSettings(ConfigPath(), g_settings)) WarnSave(L"Could not save the new balance");
+}
+
+void Apply(HWND owner, int steps, POINT point) {
+    RECT current{};
+    if (!g_endpointVolume || !g_balanceDevices.empty() || !g_speaker.Bounds(current) ||
+        !PtInRect(&current, point)) return;
+
+    auto& output = g_settings.output;
+    const int before = BalancePosition(output.left, output.right);
+    const int after = BalanceWheel::Move(before, steps);
+    if (before == after) return;
+    float left, right;
+    SliderRatio(after, left, right);
+    if (ApplyBalanceRatio(g_endpointVolume, left, right, g_lockedRearChannel,
+                          output.rearBalance, output.fade) == BalanceResult::Failed) {
+        RestoreBalance();
+        RefreshBalanceTip();
+        Stop();
+        Warn(L"Could not adjust balance", L"Check the selected playback device.");
+        return;
+    }
+    output.left = left;
+    output.right = right;
+    RefreshBalanceTip();
+    // Apply every step immediately, but flush bal.txt once per burst.
+    dirty = true;
+    if (!SetTimer(owner, SaveTimer, 400, nullptr)) Flush(owner);
+}
 }
 
 BalanceResult ApplyPreviewBalance() {
@@ -923,10 +1004,15 @@ bool ShowMicrophone(bool visible, bool changed = false) {
         g_capture == Capture::Idle ? L"Microphone idle" : L"Microphone activity unknown";
     tip += g_micState < 0 ? L" - mute unavailable" : g_micState ? L" - muted" : L" - unmuted";
     lstrcpyW(g_microphone.data.szTip, tip.c_str());
-    return g_microphone.SetVisible(true, changed);
+    if (!g_microphone.SetVisible(true, changed)) return false;
+    // Defer until icon registration and any pending Settings save have completed.
+    if (!g_micDecorated && !g_settings.tray.micPlacementAttempted)
+        PostMessageW(data.hWnd, kPlaceMic, 0, 0);
+    return true;
 }
 
 bool ApplyTrayIcons(TrayIcons icons) {
+    if (icons == TrayIcons::Microphone) TrayWheel::Stop();
     // Add the replacement before withdrawing the old icon.
     if (icons == TrayIcons::Microphone)
         return ShowMicrophone(true) && g_speaker.SetVisible(false);
@@ -1024,6 +1110,9 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         const auto command = static_cast<TrayCommand>(selected);
         preferences.icons = command == TrayCommand::SelectSpeaker ? TrayIcons::Speaker :
             command == TrayCommand::SelectMicrophone ? TrayIcons::Microphone : TrayIcons::Both;
+        // Removing the mic explicitly arms the next display. Explorer restarts,
+        // temporary overlays and Microphone <-> Both leave placement alone.
+        if (preferences.icons == TrayIcons::Speaker) preferences.micPlacementAttempted = false;
         if (!ApplyTrayIcons(preferences.icons)) {
             ApplyTrayIcons(g_settings.tray.icons);
             Warn(L"Could not change tray icons", L"Windows could not apply the selected tray icons. Try again.");
@@ -1132,6 +1221,10 @@ void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
     const UINT event = version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
     if (version4 && HIWORD(lParam) != entry.data.uID) return;
 
+    if (!mic && (event == WM_MOUSEMOVE || event == NIN_POPUPOPEN)) {
+        TrayWheel::Hover();
+        return;
+    }
     const bool select = version4 ? (event == NIN_SELECT || event == NIN_KEYSELECT)
                                  : event == WM_LBUTTONUP;
     if (select) {
@@ -1153,6 +1246,23 @@ void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == kPlaceMic) {
+        if (RegisteredMicTrayId() && !g_settings.tray.micPlacementAttempted &&
+            g_settings.tray.icons != TrayIcons::Speaker) {
+            // Record before moving so a restart never undoes a manual reorder.
+            g_settings.tray.micPlacementAttempted = true;
+            if (SaveSettings(ConfigPath(), g_settings)) g_placeMic();
+        }
+        return 0;
+    }
+    if (msg == TrayWheel::Adjust) {
+        TrayWheel::Apply(hwnd, static_cast<short>(wParam), {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == TrayWheel::SaveTimer) {
+        TrayWheel::Flush(hwnd);
+        return 0;
+    }
     if (msg == WM_HOTKEY && g_muteHotkeyId && wParam == static_cast<WPARAM>(g_muteHotkeyId)) {
         ExecuteTrayCommand(hwnd, static_cast<UINT>(TrayCommand::ToggleMicMute), 0, 0);
         return 0;
@@ -1224,6 +1334,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (g_settings.tray.micRing) g_micChanged();
     }
     if (g_taskbarCreated && msg == g_taskbarCreated) {
+        TrayWheel::Stop();
         g_speaker.added = g_microphone.added = false;
         g_micDecorated = false;
         ApplyTrayIcons(g_settings.tray.icons);
@@ -1237,7 +1348,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                                  AppCallback runApp, AppCallback shutdownApp,
                                  ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
                                  WindowBalance::MoveNotice showMoveNotice, AppCallback micChanged,
-                                 WarningCallback showWarning) {
+                                 WarningCallback showWarning, AppCallback placeMic) {
+    g_placeMic = placeMic;
     g_showWarning = showWarning;
     g_micChanged = micChanged;
     const HINSTANCE hInstance = g_nativeModule;
@@ -1320,6 +1432,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     }
 
     runApp();
+    TrayWheel::Stop();
+    TrayWheel::Flush(hwnd);
     if (g_muteHotkeyId) UnregisterHotKey(hwnd, g_muteHotkeyId);
     AudioMonitor::Stop();
     MuteGlow::Hide();

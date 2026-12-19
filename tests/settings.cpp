@@ -1,5 +1,6 @@
 #include "../ui/native/settings.h"
 #include "../ui/native/balance_tip.h"
+#include "../ui/native/balance_wheel.h"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -50,21 +51,25 @@ void CheckMicrophones() {
 
 int main(int argc, char** argv) {
     CheckMicrophones();
+    BalanceWheel wheel;
+    assert(wheel.Steps(30) == 0 && wheel.Steps(60) == 0 && wheel.Steps(30) == 1);
+    assert(wheel.Steps(-90) == 0 && wheel.Steps(90) == 0);
+    assert(BalanceWheel::Move(0, wheel.Steps(120)) == 5);
+    assert(BalanceWheel::Move(5, wheel.Steps(-240)) == -5);
+    assert(BalanceWheel::Move(98, 1) == 100 && BalanceWheel::Move(-98, -1) == -100);
     assert(BalanceTip(BalancePosition(.5f, 1.f), .4f, .8f, false) ==
-           L"Balance \u00b7 Right 50%\nLeft 40%    Right 80%");
+           L"Balance \u00b7 Right 50%");
     assert(BalanceTip(BalancePosition(1.f, 0.f), 1.f, 0.f, true) ==
-           L"Balance \u00b7 Left 100% (muted)\nLeft 100%    Right 0%");
+           L"Balance \u00b7 Left 100% (muted)");
     assert(BalanceTip(BalancePosition(1.f, .75f), 0, 0, false) ==
-           L"Balance \u00b7 Left 25%\nLeft 0%    Right 0%");
+           L"Balance \u00b7 Left 25%");
     assert(BalanceTip(BalancePosition(.8f, .8f), .8f, .8f, false) ==
-           L"Balance \u00b7 Center\nLeft 80%    Right 80%");
+           L"Balance \u00b7 Center");
     // Failed or partial writes must not advertise the requested slider position.
     assert(BalanceTip(0, .8f, .4f, false) ==
-           L"Balance \u00b7 Left 50%\nLeft 80%    Right 40%");
+           L"Balance \u00b7 Left 50%");
     assert(BalanceTip(75, .5f, .5f, false) ==
-           L"Balance \u00b7 Center\nLeft 50%    Right 50%");
-    assert(ChannelPercent(0.376f) == 38 && ChannelPercent(0.374f) == 37);
-    assert(ChannelPercent(-0.01f) == 0 && ChannelPercent(1.01f) == 100);
+           L"Balance \u00b7 Center");
     assert(argc == 2);
     const auto path = std::filesystem::path(argv[1]) / "bal.txt";
     assert(!std::filesystem::exists(path));
@@ -92,10 +97,13 @@ int main(int argc, char** argv) {
 
     assert(!settings.tray.allMicrophones);
     settings.tray.allMicrophones = true;
+    assert(!settings.tray.micPlacementAttempted);
+    settings.tray.micPlacementAttempted = true;
     settings.tray.muteGlow = true;
     settings.windowPanStrength = 40;
     assert(SaveSettings(path, settings));
     settings = LoadSettings(path);
+    assert(settings.tray.micPlacementAttempted);
     assert(settings.tray.muteGlow && settings.tray.allMicrophones && settings.windowPanStrength == 40 && settings.output.fade == 20);
     assert(!settings.tray.unmutePrompts && settings.tray.muteKey == 'M');
 

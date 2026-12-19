@@ -82,7 +82,7 @@ Right-click a tray icon and choose **Settings… → Microphone**.
 
 **Gaming with the red glow.** Choose windowed or borderless fullscreen for the best chance of seeing the glow. [Exclusive fullscreen](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/) can hide desktop windows, including this glow. The app draws the glow without hooking into the game. A missing glow does not tell you whether the microphone is live.
 
-The experimental overlay recognizes the Windows microphone privacy indicator and call controls such as Teams on English Windows 11 taskbars. For a consistent position, use [Show mic next to system controls](#show-the-microphone-next-to-the-system-controls) once while idle.
+The experimental overlay recognizes the Windows microphone privacy indicator and call controls such as Teams on English Windows 11 taskbars.
 
 When Windows switches between the two controls in one slot, the app reuses one overlay. If Windows displays separate microphone buttons, each gets the same master mute controls. The Balance icon stays visible if selected. The app leaves ambiguous controls and indicators shared with camera or location activity alone.
 
@@ -90,17 +90,15 @@ The app keeps its own microphone registered but hidden while an overlay is visib
 
 ### Show the microphone next to the system controls
 
-On Windows 11, choose **Settings → Application → Tray icons → Microphone** or **Both**, then **Show mic next to system controls**. End any recording that activates the red overlay first.
+On Windows 11, the first time the microphone icon appears, Audio Balance Lock asks Explorer to show it next to the system controls. To try placement again, go to **Settings → Application → Tray icons**, select **Balance**, then select **Microphone** or **Both**. Switching directly between **Microphone** and **Both** keeps your position. You can drag the icon elsewhere or hide it afterward. Restarting the app keeps your choice.
 
-This experimental action asks Explorer to show the microphone even if it is in the hidden icons menu. It sets the current user's `IsPromoted` preference only when the executable path and microphone icon ID uniquely identify the tray entry. This Windows setting is undocumented. If the microphone stays hidden, drag it onto the taskbar and try again.
-
-The app briefly focuses the taskbar and uses **Alt+Shift+Right** to move the microphone to the rightmost app position. Leave the keyboard and mouse idle until it finishes. Explorer controls the final spacing and order. You can move or hide the icon afterward. The app never runs this action in the background.
+Placement uses Explorer’s undocumented `IsPromoted` preference for the matching microphone entry. When a move is needed, the app briefly focuses the taskbar and uses **Alt+Shift+Right**. Keep the mouse and keyboard idle for a moment. If focus changes or Windows prevents placement, you can drag the icon manually.
 
 ## Tray and keyboard controls
 
 In **Settings → Application**, choose **Balance**, **Microphone**, or **Both**. Both are visible by default. If you previously hid the Balance icon, the app keeps the microphone-only layout. Enable **Start at sign-in** to run automatically for your Windows account.
 
-Hover over **Balance** to see the measured balance and current left and right playback levels. When both levels are zero, the tooltip shows the slider position. For example, **Right 50%** means the left channel plays at half the right channel’s level. At 80% master volume, the tooltip shows **Left 40%** and **Right 80%**. Scrolling over the icon leaves the volume unchanged.
+Hover over the **Balance** tray icon to see **Center**, **Left 25%**, or **Right 50%**, for example. With the balance window closed, scroll up to move right or down to move left. Each notch changes the front balance by five points and saves automatically. Master volume, rear balance and fade stay unchanged. At zero volume the tooltip shows the saved position.
 
 | Keys | Action |
 | --- | --- |

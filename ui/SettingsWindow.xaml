@@ -162,13 +162,6 @@
                             </UniformGrid>
                             <TextBlock x:Name="TrayAction" FontSize="12" TextWrapping="Wrap"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                            <StackPanel x:Name="Placement" Margin="0,8,0,0">
-                                <Button x:Name="MoveMic" Click="MoveMicrophone" HorizontalAlignment="Left"
-                                        Content="Show mic next to system controls"
-                                        ToolTip="Show the microphone in the Windows 11 taskbar and move it to the last app position." />
-                                <TextBlock x:Name="MoveStatus" TextWrapping="Wrap" FontSize="12"
-                                           AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
                         </StackPanel>
                         <Separator />
                         <CheckBox x:Name="Startup" Content="Start at sign-in" />
