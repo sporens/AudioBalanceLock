@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <map>
 
 // The slider range is -100 to 100. This sentinel means no rear balance is stored.
 constexpr int NoRearBalance = 101;
@@ -32,10 +33,30 @@ struct TrayPreferences {
     unsigned muteKey = 0;
 };
 
+enum class OutputMode { Automatic, WindowsDefault, Fixed };
+
 struct Settings {
+    OutputMode mode = OutputMode::Automatic;
     OutputBalance output;
+    std::map<std::wstring, OutputBalance> otherOutputs;
+
     TrayPreferences tray;
     int windowPanStrength = 75;
+
+    const OutputBalance* Profile(const std::wstring& id) const {
+        if (id == output.deviceId) return &output;
+        const auto it = otherOutputs.find(id);
+        return it == otherOutputs.end() ? nullptr : &it->second;
+    }
+
+    // The first line of bal.txt remains the current device for older builds.
+    void SwitchOutput(const OutputBalance& initial) {
+        if (initial.deviceId == output.deviceId) return;
+        if (output.deviceId != L"default") otherOutputs[output.deviceId] = output;
+        const auto saved = otherOutputs.find(initial.deviceId);
+        output = saved == otherOutputs.end() ? initial : saved->second;
+        if (saved != otherOutputs.end()) otherOutputs.erase(saved);
+    }
 };
 
 Settings LoadSettings(const std::filesystem::path& path);

@@ -54,10 +54,27 @@ internal static class NativeTray
     internal static ShortcutResult SetMuteShortcut(uint modifiers, uint key) => ShortcutResult;
     internal static int MicPromptProcesses(uint token, uint[] ids, int capacity) => 0;
     internal static uint PendingMicPrompt() => 0;
-    internal static int BeginBalanceEdit() => 0;
-    internal static int BalanceDeviceCount() => 1;
-    internal static nint BalanceDeviceName(int index) =>
-        deviceName = Marshal.StringToCoTaskMemUni(Rear ? "Speakers (Surround)" : "Windows default output");
+    internal static bool Headphones;
+    private static bool displayedHeadphones;
+    internal static int BeginBalanceEdit() { displayedHeadphones = Headphones; return 0; }
+    internal static bool RefreshBalanceDevices(int selected)
+    {
+        if (selected != 0 || displayedHeadphones == Headphones) return false;
+        displayedHeadphones = Headphones;
+        return true;
+    }
+    internal static int BalanceDeviceCount() => 3;
+    internal static nint BalanceDeviceName(int index)
+    {
+        Marshal.FreeCoTaskMem(deviceName);
+        string name = index switch
+        {
+            0 => "Automatic · " + (Headphones ? "Headphones" : Rear ? "Speakers (Surround)" : "Speakers"),
+            1 => "Windows default output",
+            _ => "Speakers"
+        };
+        return deviceName = Marshal.StringToCoTaskMemUni(name);
+    }
     internal static void EndBalanceEdit()
     {
         Marshal.FreeCoTaskMem(deviceName);
@@ -65,14 +82,15 @@ internal static class NativeTray
     }
     internal static bool ReadBalanceDevice(int index, out int front, out int rear, out int fade)
     {
-        front = Rear ? 18 : -25;
+        front = index == 0 && Headphones ? 35 : Rear ? 18 : -25;
         rear = Rear ? -32 : 101;
         fade = Rear ? 12 : 0;
         return true;
     }
     internal static bool IsBalanceTrayIconPoint(int x, int y) => false;
+    internal static (int Index, int Position)? Preview;
     internal static void PreviewBalanceDevice(int index, int front, int rear, int fade) =>
-        throw new InvalidOperationException("Loading controls must not write to a device.");
+        Preview = (index, front);
     internal static ApplyBalanceResult ApplyBalanceDevice(nint owner, int index, int front, int rear, int fade) =>
         throw new InvalidOperationException("Unexpected balance write.");
 }

@@ -118,7 +118,46 @@ HINSTANCE g_nativeModule = nullptr;
 struct OutputDevice {
     std::wstring id;
     std::wstring name;
+    OutputMode mode = OutputMode::Fixed;
 };
+
+using PlaybackCallback = void (*)(int steps); // Zero means a route change.
+PlaybackCallback g_outputChanged = nullptr;
+std::wstring g_activeOutput, g_defaultOutput, g_outputName;
+HWINEVENTHOOK g_foregroundHook = nullptr;
+constexpr UINT kForegroundChanged = WM_APP + 12;
+
+const std::wstring& Route(OutputMode mode) {
+    if (mode == OutputMode::Automatic) return g_activeOutput;
+    if (mode == OutputMode::WindowsDefault) return g_defaultOutput;
+    return g_settings.output.deviceId;
+}
+
+void CALLBACK ForegroundChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    PostMessageW(g_speaker.data.hWnd, kForegroundChanged, 0, 0);
+}
+
+bool UpdateRoute() {
+    static DWORD pid = 0;
+    const HWND foreground = GetForegroundWindow();
+    DWORD current = 0;
+    if (foreground && GetWindowThreadProcessId(foreground, &current) && current != GetCurrentProcessId()
+        && foreground != FindWindowW(L"Shell_TrayWnd", nullptr)) pid = current;
+    bool multiple = false;
+    std::wstring fallback;
+    auto active = AudioMonitor::ActiveOutput(pid, g_activeOutput, multiple, fallback);
+    if (multiple && !g_foregroundHook)
+        g_foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+            ForegroundChanged, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (!multiple && g_foregroundHook) {
+        UnhookWinEvent(g_foregroundHook);
+        g_foregroundHook = nullptr;
+    }
+    if (active == g_activeOutput && fallback == g_defaultOutput) return false;
+    g_defaultOutput = std::move(fallback);
+    g_activeOutput = std::move(active);
+    return true;
+}
 
 std::vector<OutputDevice> g_balanceDevices;
 constexpr GUID kBalanceChange = {0x64a19e42, 0x4fa6, 0x4e9f, {0xa8, 0x66, 0xd7, 0x91, 0x50, 0xe4, 0x68, 0x20}};
@@ -412,8 +451,22 @@ bool SaveTrayPreferences(const TrayPreferences& preferences) {
     return true;
 }
 
+std::wstring OutputName(IMMDevice* device) {
+    PROPVARIANT name;
+    PropVariantInit(&name);
+    IPropertyStore* properties = nullptr;
+    if (device && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+        const ComPtr<IPropertyStore> store(properties);
+        store->GetValue(PKEY_Device_FriendlyName, &name);
+    }
+    std::wstring result = name.vt == VT_LPWSTR && name.pwszVal ? name.pwszVal : L"Audio output";
+    PropVariantClear(&name);
+    return result;
+}
+
 std::vector<OutputDevice> GetOutputDevices() {
-    std::vector<OutputDevice> outputs{{L"default", L"Windows default output"}};
+    std::vector<OutputDevice> outputs{{g_activeOutput, L"Automatic", OutputMode::Automatic},
+        {g_defaultOutput, L"Windows default output", OutputMode::WindowsDefault}};
     auto* enumerator = DeviceEnumerator();
     if (!enumerator) return outputs;
     IMMDeviceCollection* rawDevices = nullptr;
@@ -434,23 +487,18 @@ std::vector<OutputDevice> GetOutputDevices() {
         if (FAILED(device->GetId(&rawId))) continue;
         const ComString id(rawId, CoTaskMemFree);
 
-        PROPVARIANT name;
-        PropVariantInit(&name);
-        IPropertyStore* properties = nullptr;
-        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
-            const ComPtr<IPropertyStore> store(properties);
-            store->GetValue(PKEY_Device_FriendlyName, &name);
-        }
-        outputs.push_back({id.get(), name.vt == VT_LPWSTR && name.pwszVal
-            ? name.pwszVal : L"Audio output " + std::to_wstring(i + 1)});
-        PropVariantClear(&name);
+        auto name = OutputName(device.get());
+        if (outputs[0].id == id.get()) outputs[0].name = L"Automatic · " + name;
+        outputs.push_back({id.get(), std::move(name)});
     }
     return outputs;
 }
 
 int LoadBalanceDevices() {
     g_balanceDevices = GetOutputDevices();
-    const auto current = std::find_if(g_balanceDevices.begin(), g_balanceDevices.end(),
+    if (g_settings.mode == OutputMode::Automatic) return 0;
+    if (g_settings.mode == OutputMode::WindowsDefault) return 1;
+    const auto current = std::find_if(g_balanceDevices.begin() + 2, g_balanceDevices.end(),
         [](const OutputDevice& device) { return device.id == g_settings.output.deviceId; });
     if (current == g_balanceDevices.end()) {
         g_balanceDevices.push_back({g_settings.output.deviceId, L"Previously selected output (unavailable)"});
@@ -460,6 +508,8 @@ int LoadBalanceDevices() {
 }
 
 struct BalancePreview {
+    std::wstring deviceId;
+    OutputMode mode = OutputMode::Fixed;
     // Retain the endpoint and its original levels until Apply, Cancel, or a device switch.
     ComPtr<IMMDevice> endpoint;
     ComPtr<IAudioEndpointVolume> volume;
@@ -492,8 +542,9 @@ void RefreshBalanceTip(bool registering = false) {
     const int position = g_preview.targetsLockedDevice && g_preview.adjusting
         ? BalancePosition(g_preview.previewLeft, g_preview.previewRight)
         : BalancePosition(g_settings.output.left, g_settings.output.right);
-    const auto tip = available ? BalanceTip(position, left, right, muted != FALSE)
-                               : std::wstring(L"Balance\nStereo output unavailable");
+    const auto label = g_outputName.empty() ? std::wstring(L"Balance") : g_outputName.substr(0, 90);
+    const auto tip = available ? BalanceTip(position, left, right, muted != FALSE, label)
+                               : label + L"\nStereo output unavailable";
     if (tip == g_speaker.data.szTip) return;
     if (g_speaker.added) {
         NOTIFYICONDATAW update{};
@@ -532,7 +583,7 @@ LRESULT CALLBACK Mouse(int code, WPARAM message, LPARAM data) {
         } else if (message == WM_MOUSEWHEEL) {
             if (GetAncestor(WindowFromPoint(mouse.pt), GA_ROOT) != surface) {
                 Stop();
-            } else if (g_endpointVolume && g_balanceDevices.empty()) {
+            } else if (g_endpointVolume || !g_balanceDevices.empty()) {
                 const int steps = wheel.Steps(GET_WHEEL_DELTA_WPARAM(mouse.mouseData));
                 if (!steps || PostMessageW(g_speaker.data.hWnd, Adjust, static_cast<WPARAM>(steps),
                                            MAKELPARAM(mouse.pt.x, mouse.pt.y))) return 1;
@@ -559,8 +610,12 @@ void Flush(HWND owner) {
 
 void Apply(HWND owner, int steps, POINT point) {
     RECT current{};
-    if (!g_endpointVolume || !g_balanceDevices.empty() || !g_speaker.Bounds(current) ||
-        !PtInRect(&current, point)) return;
+    if (!g_speaker.Bounds(current) || !PtInRect(&current, point)) return;
+    if (!g_balanceDevices.empty()) {
+        g_outputChanged(steps);
+        return;
+    }
+    if (!g_endpointVolume) return;
 
     auto& output = g_settings.output;
     const int before = BalancePosition(output.left, output.right);
@@ -591,24 +646,38 @@ BalanceResult ApplyPreviewBalance() {
 }
 
 void RefreshAudioEndpoint(HWND owner) {
-    const auto device = FindActiveEndpoint(g_settings.output.deviceId);
+    const auto& id = Route(g_settings.mode);
+    const auto device = id.empty() ? ComPtr<IMMDevice>{} : FindActiveEndpoint(id);
     if (g_settings.tray.panWindows) WindowBalance::Refresh(device.get());
     if (SameEndpoint(device.get(), g_currentDevice) && CanSetBalance(g_endpointVolume)) return;
 
     CleanupAudio();
+    TrayWheel::wheel = {};
+    g_outputName = device ? OutputName(device.get()) : L"";
     g_preview.targetsLockedDevice = false;
     if (!device) return;
 
     const auto volume = OpenEndpointVolume(*device);
     if (!CanSetBalance(volume.get())) return;
+    OutputBalance initial;
+    initial.deviceId = id;
+    const bool previewed = g_preview.adjusting && SameEndpoint(g_preview.endpoint.get(), device.get());
+    if (previewed) {
+        initial.left = g_preview.originalLeft;
+        initial.right = g_preview.originalRight;
+    } else if (FAILED(volume->GetChannelVolumeLevelScalar(0, &initial.left)) ||
+               FAILED(volume->GetChannelVolumeLevelScalar(1, &initial.right))) return;
     auto* callback = RegisterVolumeCallback(owner, volume.get());
     if (!callback) return;
 
+    // Do not apply the last device's ratio to an output we have never adjusted.
+    const bool known = g_settings.Profile(id) != nullptr;
+    g_settings.SwitchOutput(initial);
     AdoptAudioEndpoint(device.get(), volume.get(), callback);
     g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint.get(), device.get());
     const auto result = g_preview.targetsLockedDevice && g_preview.adjusting
         ? ApplyPreviewBalance()
-        : RestoreBalance();
+        : known ? RestoreBalance() : BalanceResult::Unchanged;
     if (result == BalanceResult::Failed) {
         CleanupAudio();
         g_preview.targetsLockedDevice = false;
@@ -644,11 +713,14 @@ const OutputDevice* OutputAt(int selected) {
 }
 
 bool PrepareBalancePreview(const OutputDevice& device) {
-    if (g_preview.volume) return true;
+    if (device.id.empty() || (device.mode != OutputMode::Fixed && device.id != Route(device.mode))) return false;
+    if (g_preview.volume) return g_preview.deviceId == device.id;
     auto endpoint = FindActiveEndpoint(device.id);
     if (!endpoint) return false;
     auto volume = OpenEndpointVolume(*endpoint);
     if (!volume) return false;
+    g_preview.deviceId = device.id;
+    g_preview.mode = device.mode;
     g_preview.endpoint = std::move(endpoint);
     g_preview.volume = std::move(volume);
     if (!CanSetBalance(g_preview.volume.get())
@@ -689,12 +761,13 @@ bool ReadOutputBalance(const OutputDevice* device, int& position, int& rearBalan
     rearBalance = NoRearBalance;
     fade = 0;
     if (!device || !PrepareBalancePreview(*device)) return false;
-    position = g_preview.targetsLockedDevice ? BalancePosition(g_settings.output.left, g_settings.output.right)
-        : BalancePosition(g_preview.originalLeft, g_preview.originalRight);
+    const auto* profile = g_settings.Profile(device->id);
+    position = profile ? BalancePosition(profile->left, profile->right)
+                       : BalancePosition(g_preview.originalLeft, g_preview.originalRight);
     if (g_preview.rearChannel >= 0) {
-        if (g_preview.targetsLockedDevice && g_settings.output.rearBalance != NoRearBalance) {
-            rearBalance = g_settings.output.rearBalance;
-            fade = g_settings.output.fade;
+        if (profile && profile->rearBalance != NoRearBalance) {
+            rearBalance = profile->rearBalance;
+            fade = profile->fade;
         } else {
             rearBalance = BalancePosition(g_preview.originalRearLeft, g_preview.originalRearRight);
             fade = BalancePosition((std::max)(g_preview.originalLeft, g_preview.originalRight),
@@ -782,8 +855,9 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     }
 
     Settings updated = g_settings;
+    updated.mode = device->mode;
+    updated.SwitchOutput(OutputBalance{device->id});
     auto& output = updated.output;
-    output.deviceId = device->id;
     output.rearBalance = rearBalance;
     output.fade = fade;
     SliderRatio(position, output.left, output.right);
@@ -804,9 +878,10 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
 
     AdoptAudioEndpoint(g_preview.endpoint.get(), g_preview.volume.get(), callback);
     g_settings = std::move(updated);
+    g_outputName = OutputName(g_currentDevice);
     EndBalancePreview(false);
     RefreshBalanceTip();
-    AudioMonitor::SelectOutput(g_settings.output.deviceId, g_settings.tray.panWindows);
+    if (g_settings.tray.panWindows) WindowBalance::Refresh(g_currentDevice);
     return CommitResult::Success;
 }
 
@@ -832,6 +907,13 @@ POINT BalancePopupPosition(POINT anchor, LONG width, LONG height) {
 #define BALANCE_EXPORT extern "C" __declspec(dllexport)
 
 BALANCE_EXPORT int BeginBalanceEdit() { return LoadBalanceDevices(); }
+BALANCE_EXPORT BOOL RefreshBalanceDevices(int selected) {
+    const auto* device = OutputAt(selected);
+    if (!device || device->mode == OutputMode::Fixed || device->id == Route(device->mode)) return FALSE;
+    EndBalancePreview(true);
+    LoadBalanceDevices();
+    return TRUE;
+}
 BALANCE_EXPORT int BalanceDeviceCount() { return static_cast<int>(g_balanceDevices.size()); }
 BALANCE_EXPORT const wchar_t* BalanceDeviceName(int index) {
     const auto* device = OutputAt(index);
@@ -1152,7 +1234,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             break;
         }
         if (!enable) WindowBalance::Stop();
-        AudioMonitor::SelectOutput(g_settings.output.deviceId, enable);
+        if (enable) WindowBalance::Refresh(g_currentDevice);
         break;
     }
     case TrayCommand::ToggleUnmutePrompts: {
@@ -1305,13 +1387,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         WindowBalance::UpdatePositions();
         return 0;
     }
-    if (msg == AudioMonitor::PlaybackChanged) {
-        AudioMonitor::AcknowledgePlayback();
+    if (msg == AudioMonitor::PlaybackChanged || msg == kForegroundChanged) {
+        if (msg == AudioMonitor::PlaybackChanged) AudioMonitor::AcknowledgePlayback();
+        const bool changed = UpdateRoute();
+        if (!changed && msg == kForegroundChanged) return 0;
+        if (changed && g_preview.volume && g_preview.mode != OutputMode::Fixed &&
+            g_preview.deviceId != Route(g_preview.mode))
+            EndBalancePreview(true);
         RefreshAudioEndpoint(hwnd);
         RefreshBalanceTip();
+        if (changed && !g_balanceDevices.empty()) g_outputChanged(0);
         return 0;
     }
     if (msg == AudioMonitor::MonitorStopped) {
+        if (!g_endpointVolume) RefreshAudioEndpoint(hwnd);
+        RefreshBalanceTip();
         g_micBinding = 0;
         UpdateMicState(Capture::Unknown, -1);
         g_micChanged();
@@ -1356,7 +1446,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                                  AppCallback runApp, AppCallback shutdownApp,
                                  ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
                                  WindowBalance::MoveNotice showMoveNotice, AppCallback micChanged,
-                                 WarningCallback showWarning, AppCallback placeIcons) {
+                                 WarningCallback showWarning, AppCallback placeIcons, PlaybackCallback outputChanged) {
+    g_outputChanged = outputChanged;
     g_placeIcons = placeIcons;
     g_showWarning = showWarning;
     g_micChanged = micChanged;
@@ -1407,7 +1498,18 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
         g_settings.tray.panWindows = false;
         Warn(L"Window balance unavailable", L"Windows could not start tracking window positions.");
     }
-    RefreshAudioEndpoint(hwnd);
+    // Migrate the old "default" ratio to the physical default once. The
+    // session worker publishes the actual playback route after startup.
+    if (auto device = FindActiveEndpoint(L"default")) {
+        LPWSTR id = nullptr;
+        if (SUCCEEDED(device->GetId(&id))) {
+            g_activeOutput = g_defaultOutput = id;
+            CoTaskMemFree(id);
+            if (g_settings.output.deviceId == L"default") g_settings.output.deviceId = g_defaultOutput;
+        }
+    }
+    // Wait for the session snapshot before applying any automatic profiles.
+    if (g_settings.mode != OutputMode::Automatic) RefreshAudioEndpoint(hwnd);
 
     g_speaker.Initialize(hwnd, 1, kTrayMessage);
     g_microphone.Initialize(hwnd, 2, kMicMessage);
@@ -1424,8 +1526,10 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     AudioMonitor::SetUnmutePrompts(g_settings.tray.unmutePrompts);
     AudioMonitor::SetAllMicrophones(g_settings.tray.allMicrophones);
     AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
-    if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
+    if (!AudioMonitor::Start(hwnd)) {
+        RefreshAudioEndpoint(hwnd);
         Warn(L"Audio notifications unavailable", L"The microphone mute lock is unavailable. Restart Audio Balance Lock to resume monitoring audio changes.", TRUE);
+    }
     const bool iconVisible = ApplyTrayIcons(g_settings.tray.icons);
     const auto& tray = g_settings.tray;
     if (tray.muteKey) {
@@ -1443,6 +1547,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     TrayWheel::Stop();
     TrayWheel::Flush(hwnd);
     if (g_muteHotkeyId) UnregisterHotKey(hwnd, g_muteHotkeyId);
+    if (g_foregroundHook) UnhookWinEvent(g_foregroundHook);
     AudioMonitor::Stop();
     MuteGlow::Hide();
     UnregisterClassW(MuteGlow::ClassName, g_nativeModule);

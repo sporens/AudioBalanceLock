@@ -1,4 +1,5 @@
 #include "../ui/native/settings.h"
+#include "../ui/native/playback_route.h"
 #include "../ui/native/balance_tip.h"
 #include "../ui/native/balance_wheel.h"
 #include <cassert>
@@ -10,7 +11,7 @@
 #include <vector>
 
 struct TestMic {
-    std::wstring inputId;
+    std::wstring deviceId;
     int mute;
     bool fails = false;
     bool ignoresWrite = false;
@@ -32,7 +33,7 @@ void CheckMicrophones() {
     std::vector<TestMic*> devices{&laptop, &webcam};
     auto state = [&] { return MicrophoneGroup::MuteState(devices, false); };
     auto apply = [&](int target, bool release = false) {
-        return group.Apply(devices, false, true, laptop.inputId, target, release);
+        return group.Apply(devices, false, true, laptop.deviceId, target, release);
     };
     assert(state() == 0 && apply(0) && webcam.mute == 1);
     assert(apply(1) && state() == 1);
@@ -68,7 +69,24 @@ void CheckMicrophones() {
     assert(apply(1) && apply(0, true) && !laptop.mute && headset.mute && webcam.mute);
 }
 
+void CheckPlayback() {
+    std::vector<PlayingOutput> active;
+    auto choose = [&](DWORD pid) { return ChooseOutput(active, pid, L"speakers", L"headphones"); };
+    assert(choose(12) == L"speakers");
+    active.push_back({L"headphones", {12, 15}});
+    assert(choose(34) == L"headphones");
+    active.push_back({L"speakers", {34}});
+    assert(choose(15) == L"headphones");
+    assert(choose(34) == L"speakers" && choose(0) == L"speakers");
+    active[1] = {L"hdmi", {34}};
+    assert(choose(0) == L"headphones" && choose(34) == L"hdmi");
+    active[0].processes.clear();
+    assert(choose(15) == L"hdmi");
+    assert(ChooseOutput({}, 0, L"", L"gone").empty());
+}
+
 int main(int argc, char** argv) {
+    CheckPlayback();
     CheckMicrophones();
     BalanceWheel wheel;
     assert(wheel.Steps(30) == 0 && wheel.Steps(60) == 0 && wheel.Steps(30) == 1);
@@ -85,6 +103,7 @@ int main(int argc, char** argv) {
     assert(BalanceTip(BalancePosition(.8f, .8f), .8f, .8f, false) ==
            L"Balance \u00b7 Center");
     // Failed or partial writes must not advertise the requested slider position.
+    assert(BalanceTip(0, .8f, .4f, false, L"Headphones") == L"Headphones \u00b7 Left 50%");
     assert(BalanceTip(0, .8f, .4f, false) ==
            L"Balance \u00b7 Left 50%");
     assert(BalanceTip(75, .5f, .5f, false) ==
@@ -127,6 +146,25 @@ int main(int argc, char** argv) {
     assert(settings.tray.micPlacementAttempted && settings.tray.balancePlacementAttempted);
     assert(settings.tray.muteGlow && settings.tray.allMicrophones && settings.windowPanStrength == 40 && settings.output.fade == 20);
     assert(!settings.tray.unmutePrompts && settings.tray.muteKey == 'M');
+
+    // Old files opt into automatic routing. Each physical output owns its own ratio.
+    assert(settings.mode == OutputMode::Automatic);
+    settings.output.deviceId = L"speakers";
+    settings.SwitchOutput(OutputBalance{L"headphones", 0.4f, 1.f});
+    assert(settings.output.left == 0.4f && settings.output.rearBalance == NoRearBalance);
+    settings.mode = OutputMode::Fixed;
+    assert(SaveSettings(path, settings));
+    settings = LoadSettings(path);
+    assert(settings.mode == OutputMode::Fixed && settings.output.deviceId == L"headphones");
+    settings.SwitchOutput(OutputBalance{L"speakers"});
+    assert(settings.output.right == 0.65f && settings.output.rearBalance == -30 && settings.output.fade == 20);
+    settings.SwitchOutput(OutputBalance{L"headphones"});
+    assert(settings.output.left == 0.4f && settings.otherOutputs.size() == 1);
+    settings.mode = OutputMode::WindowsDefault;
+    assert(SaveSettings(path, settings) && LoadSettings(path).mode == OutputMode::WindowsDefault);
+    std::ofstream(path, std::ios::app) << "outputProfile=bad 2 1 0 0\noutputMode=4\n";
+    settings = LoadSettings(path);
+    assert(settings.otherOutputs.size() == 1 && settings.mode == OutputMode::WindowsDefault);
 
     // A sharing violation must leave the previous file intact.
     HANDLE locked = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,

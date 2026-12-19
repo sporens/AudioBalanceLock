@@ -33,7 +33,7 @@ public partial class App : Application
         int result = NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
             app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice,
             app.MicrophoneChanged, app.ShowNativeWarning,
-            () => app.Dispatcher.BeginInvoke(new Action(TrayPlacement.OnFirstDisplay)));
+            () => app.Dispatcher.BeginInvoke(new Action(TrayPlacement.OnFirstDisplay)), app.PlaybackChanged);
         // The tray has finished cleaning up and released the single-instance mutex.
         if (result != 0 || !app.restartRequested) return result;
         int exitCode = Relaunch();
@@ -53,6 +53,16 @@ public partial class App : Application
             // Closing Settings must never dismiss a microphone safety warning.
             var owner = !urgent && settingsWindow is { IsActive: true } ? settingsWindow : null;
             AppDialog.Warn(heading, message, owner, urgent);
+        }));
+    }
+
+    private void PlaybackChanged(int steps)
+    {
+        var window = balanceWindow;
+        if (window == null || Dispatcher.HasShutdownStarted) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (window == balanceWindow && window.IsVisible) window.PlaybackChanged(steps);
         }));
     }
 
@@ -289,6 +299,12 @@ public partial class App : Application
             window.Loaded += (_, _) =>
             {
                 NativeTray.PositionBalancePopup(interop.Handle, x, y);
+                // A switch to surround sound can add two rows below the visible work area.
+                window.SizeChanged += (_, change) =>
+                {
+                    if (change.HeightChanged && window.IsVisible)
+                        NativeTray.PositionBalancePopup(interop.Handle, x, y);
+                };
                 window.FocusBalance();
                 window.WatchOutsideClicks(interop.Handle);
             };

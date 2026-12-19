@@ -58,11 +58,14 @@ public partial class SpeakerSlider : UserControl
         pendingWheelDelta += e.Delta;
         int notches = pendingWheelDelta / WheelDeltaPerNotch;
         pendingWheelDelta %= WheelDeltaPerNotch;
-        if (notches != 0)
-        {
+        MoveByNotches(notches);
+        e.Handled = true;
+    }
+
+    internal void MoveByNotches(int notches)
+    {
+        if (IsEnabled && notches != 0)
             TrackSlider.Value = Math.Clamp(TrackSlider.Value + notches * StepPerNotch,
                                            TrackSlider.Minimum, TrackSlider.Maximum);
-        }
-        e.Handled = true;
     }
 }

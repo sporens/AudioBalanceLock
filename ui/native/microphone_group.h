@@ -62,9 +62,9 @@ public:
                 ok = false;
                 continue;
             }
-            if (all && target) Remember(mic->inputId, mic->mute);
-            if (all && !target && (fallback ? defaultId.empty() || mic->inputId != defaultId
-                                           : !CanRestore(mic->inputId))) continue;
+            if (all && target) Remember(mic->deviceId, mic->mute);
+            if (all && !target && (fallback ? defaultId.empty() || mic->deviceId != defaultId
+                                           : !CanRestore(mic->deviceId))) continue;
             selected = true;
             if (mic->mute == target) continue;
             if (!mic->WriteMute(target)) ok = false;

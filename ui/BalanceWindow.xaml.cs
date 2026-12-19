@@ -24,7 +24,14 @@ public partial class BalanceWindow : Window
     {
         this.trayOwner = trayOwner;
         InitializeComponent();
-        int selected = NativeTray.BeginBalanceEdit();
+        LoadOutputs(NativeTray.BeginBalanceEdit());
+        RefreshControls();
+    }
+
+    private void LoadOutputs(int selected)
+    {
+        loadingControls = true;
+        OutputPicker.Items.Clear();
         int count = NativeTray.BalanceDeviceCount();
         for (int index = 0; index < count; index++)
         {
@@ -33,7 +40,7 @@ public partial class BalanceWindow : Window
         }
 
         OutputPicker.SelectedIndex = selected;
-        RefreshControls();
+        loadingControls = false;
     }
 
     internal void FocusBalance()
@@ -91,11 +98,22 @@ public partial class BalanceWindow : Window
         if (!loadingControls) RefreshControls();
     }
 
-    private void RefreshControls()
+    internal void PlaybackChanged(int steps)
     {
+        if (closed || loadingControls) return;
+        if (RefreshControls(onlyIfChanged: true)) LiveRegion.Announce(OutputPicker);
+        if (steps != 0) FrontBalance.MoveByNotches(steps);
+    }
+
+    private bool RefreshControls(bool onlyIfChanged = false)
+    {
+        int selected = OutputPicker.SelectedIndex;
+        if (NativeTray.RefreshBalanceDevices(selected)) LoadOutputs(selected);
+        else if (onlyIfChanged) return false;
         bool available = NativeTray.ReadBalanceDevice(OutputPicker.SelectedIndex,
             out int front, out int rear, out int fade);
         UpdateControls(available, front, rear, fade);
+        return true;
     }
 
     private void UpdateControls(bool available, int front, int rear, int fade)

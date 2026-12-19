@@ -1,6 +1,7 @@
 #include "audio_monitor.h"
 #include "com_ptr.h"
 #include "microphone_group.h"
+#include "playback_route.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <audiopolicy.h>
@@ -140,9 +141,9 @@ std::atomic<UINT> acceptedPrompt{0};
 std::mutex promptLock;
 std::atomic<bool> promptsEnabled{true};
 std::vector<DWORD> promptProcesses;
-std::mutex configLock;
-std::wstring selectedOutput;
-bool watchSessions = false;
+std::mutex routeLock;
+std::vector<PlayingOutput> playing;
+std::wstring defaultOutput;
 std::atomic<bool> playbackPending{false};
 std::atomic<bool> autoMute{false};
 std::atomic<bool> allMicrophones{false};
@@ -229,7 +230,7 @@ struct Endpoint {
     Listener& events = *sink;
     bool subscribed = false;
     bool volumeSubscribed = false;
-    std::wstring inputId;
+    std::wstring deviceId;
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioSessionManager2> manager;
     std::vector<ComPtr<IAudioSessionControl>> controls;
@@ -237,22 +238,13 @@ struct Endpoint {
 
     int mute = -1;
 
-    Endpoint(IMMDeviceEnumerator& devices, const std::wstring& output) {
-        IMMDevice* raw = nullptr;
-        const HRESULT result = output.empty() || output == L"default" ?
-            devices.GetDefaultAudioEndpoint(eRender, eConsole, &raw) : devices.GetDevice(output.c_str(), &raw);
-        if (FAILED(result)) return;
-        ComPtr<IMMDevice> device(raw);
-        Open(*device, false);
-    }
-
-    Endpoint(IMMDevice& device, const std::shared_ptr<Signals>& signals) : sink(new Listener(signals)) {
+    Endpoint(IMMDevice& device, const std::shared_ptr<Signals>& signals, bool input = true) : sink(new Listener(signals)) {
         LPWSTR id = nullptr;
         if (SUCCEEDED(device.GetId(&id))) {
-            inputId = id;
+            deviceId = id;
             CoTaskMemFree(id);
         }
-        Open(device, true);
+        Open(device, input);
     }
 
     void Open(IMMDevice& device, bool input) {
@@ -302,25 +294,31 @@ struct Endpoint {
         return true;
     }
 
-    // Take a snapshot only when a prompt is needed. A shared session returns
-    // its creator's PID, which need not identify the app currently recording.
+    // Shared sessions may report a creator PID rather than a unique client.
+    // Keep them active without assigning them to a foreground app.
+    static void CollectProcess(IAudioSessionControl& control, std::vector<DWORD>& ids, bool render) {
+        DWORD pid = 0;
+        IAudioSessionControl2* raw = nullptr;
+        if (SUCCEEDED(control.QueryInterface(IID_PPV_ARGS(&raw)))) {
+            ComPtr<IAudioSessionControl2> details(raw);
+            if (render && details->IsSystemSoundsSession() == S_OK) return;
+            if (details->GetProcessId(&pid) != S_OK) pid = 0;
+        }
+        if (std::find(ids.begin(), ids.end(), pid) == ids.end()) ids.push_back(pid);
+    }
+
+    // Microphone process names are only needed when presenting an unmute prompt.
     std::vector<DWORD> ActiveProcesses() const {
         std::vector<DWORD> ids;
         for (const auto& control : controls) {
             AudioSessionState state;
-            if (FAILED(control->GetState(&state)) || state != AudioSessionStateActive) continue;
-            DWORD pid = 0;
-            IAudioSessionControl2* raw = nullptr;
-            if (SUCCEEDED(control->QueryInterface(IID_PPV_ARGS(&raw)))) {
-                ComPtr<IAudioSessionControl2> details(raw);
-                if (details->GetProcessId(&pid) != S_OK) pid = 0;
-            }
-            if (std::find(ids.begin(), ids.end(), pid) == ids.end()) ids.push_back(pid);
+            if (SUCCEEDED(control->GetState(&state)) && state == AudioSessionStateActive)
+                CollectProcess(*control, ids, false);
         }
         return ids;
     }
 
-    Capture RefreshSessions() {
+    Capture RefreshSessions(std::vector<DWORD>* playbackPids = nullptr) {
         events.Drain(&controls);
         for (size_t i = tracked; i < controls.size();) {
             auto& control = controls[i];
@@ -342,7 +340,10 @@ struct Endpoint {
                 it = controls.erase(it);
             } else {
                 // Keep inactive sessions subscribed so a restart is observed.
-                if (state == AudioSessionStateActive) result = Capture::Active;
+                if (state == AudioSessionStateActive) {
+                    result = Capture::Active;
+                    if (playbackPids) CollectProcess(**it, *playbackPids, true);
+                }
                 ++it;
             }
         }
@@ -404,7 +405,7 @@ struct Inputs {
             }
             ComPtr<IMMDevice> device(raw);
             list.push_back(std::make_unique<Endpoint>(*device, signals));
-            if (list.back()->inputId.empty()) incomplete = true;
+            if (list.back()->deviceId.empty()) incomplete = true;
         }
     }
 
@@ -416,7 +417,7 @@ struct Inputs {
             mic->events.lastMute.compare_exchange_strong(unknown, mic->mute);
             if (mic->events.externalMute.exchange(false)) {
                 outsideMute = true;
-                if (all) group.Remember(mic->inputId, 0);
+                if (all) group.Remember(mic->deviceId, 0);
             }
             outsideUnmute |= mic->events.externalUnmute.exchange(false);
             auto state = mic->RefreshSessions();
@@ -434,6 +435,51 @@ struct Inputs {
     }
 };
 
+// Share two wake events across all render endpoints, just as for capture.
+// Never hold the route lock while querying Core Audio.
+struct Playback {
+    std::shared_ptr<Signals> signals = std::make_shared<Signals>();
+    std::vector<std::unique_ptr<Endpoint>> outputs;
+
+    void Bind(IMMDeviceEnumerator& devices) {
+        outputs.clear();
+        IMMDeviceCollection* raw = nullptr;
+        if (FAILED(devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &raw))) return;
+        ComPtr<IMMDeviceCollection> collection(raw);
+        UINT count = 0;
+        if (FAILED(collection->GetCount(&count))) return;
+        for (UINT i = 0; i < count; ++i) {
+            IMMDevice* item = nullptr;
+            if (FAILED(collection->Item(i, &item))) continue;
+            ComPtr<IMMDevice> device(item);
+            auto endpoint = std::make_unique<Endpoint>(*device, signals, false);
+            if (!endpoint->deviceId.empty()) outputs.push_back(std::move(endpoint));
+        }
+    }
+
+    void Refresh(IMMDeviceEnumerator& devices) {
+        std::wstring fallback;
+        IMMDevice* raw = nullptr;
+        if (SUCCEEDED(devices.GetDefaultAudioEndpoint(eRender, eConsole, &raw))) {
+            ComPtr<IMMDevice> device(raw);
+            LPWSTR id = nullptr;
+            if (SUCCEEDED(device->GetId(&id))) {
+                fallback = id;
+                CoTaskMemFree(id);
+            }
+        }
+        std::vector<PlayingOutput> active;
+        for (auto& endpoint : outputs) {
+            std::vector<DWORD> pids;
+            endpoint->RefreshSessions(&pids);
+            if (!pids.empty()) active.push_back({endpoint->deviceId, std::move(pids)});
+        }
+        std::lock_guard<std::mutex> guard(routeLock);
+        playing.swap(active);
+        defaultOutput.swap(fallback);
+    }
+};
+
 bool Watch(HWND window, Listener& events) {
     IMMDeviceEnumerator* raw = nullptr;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -443,7 +489,8 @@ bool Watch(HWND window, Listener& events) {
 
     Inputs inputs;
     if (!inputs.signals->refresh || !inputs.signals->reconnect) return false;
-    std::unique_ptr<Endpoint> playback;
+    Playback playback;
+    if (!playback.signals->refresh || !playback.signals->reconnect) return false;
     // One worker sleeps until a device, mute or session notification arrives.
     enum Signal {
         StopWorker, DevicesChanged, OutputChanged, MicChanged, MicLost,
@@ -471,7 +518,7 @@ bool Watch(HWND window, Listener& events) {
             for (auto& mic : inputs.list) {
                 if (mic->events.externalMute.exchange(false)) {
                     master.target = 1;
-                    if (inputs.all) inputs.group.Remember(mic->inputId, 0);
+                    if (inputs.all) inputs.group.Remember(mic->deviceId, 0);
                 }
             }
             if (multiple != inputs.all) {
@@ -498,7 +545,7 @@ bool Watch(HWND window, Listener& events) {
             int mute = MicrophoneGroup::MuteState(inputs.list, inputs.incomplete);
             bool switched = false;
             if (!inputs.all && mute >= 0) {
-                const auto& id = inputs.list.front()->inputId;
+                const auto& id = inputs.list.front()->deviceId;
                 switched = !lastInput.empty() && !id.empty() && lastInput != id;
                 lastInput = id;
             }
@@ -564,26 +611,15 @@ bool Watch(HWND window, Listener& events) {
                 PostMessageW(window, MicChangedMessage, binding, MicStatus(capture, mute));
             }
         }
-        if (wake == DevicesChanged || wake == OutputChanged || wake == OutputLost) {
-            std::wstring id;
-            bool enabled;
-            {
-                std::lock_guard<std::mutex> guard(configLock);
-                enabled = watchSessions;
-                id = selectedOutput;
-            }
-            playback.reset();
-            if (enabled) playback = std::make_unique<Endpoint>(*devices, id);
-        }
+        if (wake == DevicesChanged || wake == OutputLost) playback.Bind(*devices);
         if (wake == DevicesChanged || wake == OutputChanged || wake == OutputLost || wake == SessionsChanged) {
-            if (playback) playback->RefreshSessions();
+            playback.Refresh(*devices);
             NotifyPlayback(window);
         }
         HANDLE signals[] = {events.stop, events.reconnect, events.refresh,
                             inputs.signals->refresh, inputs.signals->reconnect, autoMuteChanged, muteCommand,
-                            playback ? playback->events.refresh : nullptr,
-                            playback ? playback->events.reconnect : nullptr};
-        wake = WaitForMultipleObjects(playback ? ARRAYSIZE(signals) : SessionsChanged, signals, FALSE, INFINITE);
+                            playback.signals->refresh, playback.signals->reconnect};
+        wake = WaitForMultipleObjects(ARRAYSIZE(signals), signals, FALSE, INFINITE);
     }
     devices->UnregisterEndpointNotificationCallback(&events);
     return wake == StopWorker;
@@ -652,15 +688,14 @@ void AcknowledgePlayback() {
     playbackPending = false;
 }
 
-void SelectOutput(const std::wstring& output, bool panWindows) {
-    std::lock_guard<std::mutex> guard(configLock);
-    selectedOutput = output;
-    watchSessions = panWindows;
-    if (listener) SetEvent(listener->refresh);
+std::wstring ActiveOutput(DWORD foreground, const std::wstring& current, bool& multiple, std::wstring& fallback) {
+    std::lock_guard<std::mutex> guard(routeLock);
+    fallback = defaultOutput;
+    multiple = playing.size() > 1;
+    return ChooseOutput(playing, foreground, defaultOutput, current);
 }
 
-bool Start(HWND window, const std::wstring& output, bool panWindows) {
-    SelectOutput(output, panWindows);
+bool Start(HWND window) {
     listener = new Listener;
     muteCommand = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     autoMuteChanged = CreateEventW(nullptr, FALSE, FALSE, nullptr);

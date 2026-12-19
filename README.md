@@ -8,7 +8,7 @@ Keep your left and right speaker levels in proportion as the volume changes. Mut
 
 1. Download one executable for your PC. Choose **x64** for most Intel and AMD PCs, **ARM64** for Windows on Arm, or **x86** for 32-bit Windows. The standard edition includes .NET. **Compact** needs the matching .NET 10 Desktop Runtime.
 2. Run the file from a folder where you can save changes. The app stores preferences in `bal.txt` beside the executable. It opens in the notification area.
-3. Click the **Balance** icon. Choose an output, adjust the slider while listening, and select **Apply**. Choose **Windows default output** to follow output changes.
+3. Click **Balance**. Leave **Automatic** selected to follow playback, adjust the slider while listening, and select **Apply**.
 4. Click the **microphone** to toggle mute. Right-click either icon for **Settings…**, **Microphone privacy settings**, or **Exit**.
 5. Under **Settings → Microphone**, choose **Mute all microphones** if you use different inputs for different apps. New installations have it on. Upgrades keep the previous default-only behaviour until you turn it on.
 
@@ -20,6 +20,10 @@ Screenshots show the app’s Windows controls with sample settings. In this exam
 
 ## Set speaker balance
 
+**Automatic** follows the output with an active Windows playback session. The device name appears in the dialog and the Balance tooltip. If several outputs are playing, the app prefers the foreground app’s device, then the Windows default if it is playing, then the current active output. With no playback it uses the Windows default. Windows system sounds are ignored. A stream can stay active during silence, and some apps play through a separate process that Windows cannot match to the foreground window.
+
+Each device has its own saved balance, rear balance and fade. Automatic mode starts enabled on upgrade. To pin the balance controls to one device, choose it by name and select **Apply**. Choose **Windows default output** to follow the Windows output selector even if an app plays elsewhere.
+
 The app saves a ratio. For example, with the left speaker at half the right speaker’s level, an 80% master volume gives you 40% left and 80% right. Lowering the master to 30% gives you 15% left and 30% right.
 
 | Stereo output | Output with a supported rear pair |
@@ -29,7 +33,7 @@ The app saves a ratio. For example, with the left speaker at half the right spea
 - Drag a slider, press the arrow keys, or scroll over it. Each wheel notch moves five points. **Home** and **End** select the limits.
 - **Apply** saves the preview. **Cancel**, **Esc**, or clicking outside the panel discards it while keeping your current master volume.
 - Choose **Restore balance** to reapply the saved ratio manually. Turn off **Settings → Audio balance → Notify when balance is restored** to silence restore notices.
-- If a selected output disconnects, the app waits for it to become available again. To use another output, choose **Set balance…** from the tray menu.
+- In Automatic mode, a playback change while the panel is open cancels any unsaved preview on the old device and loads the new device’s balance. A pinned device stays selected if disconnected.
 
 ### Balance by window position
 
@@ -100,7 +104,7 @@ Placement uses Explorer’s undocumented `IsPromoted` preference for each matchi
 
 In **Settings → Application**, choose **Balance**, **Microphone**, or **Both**. Both are visible by default. If you previously hid the Balance icon, the app keeps the microphone-only layout. Enable **Start at sign-in** to run automatically for your Windows account.
 
-Hover over the **Balance** tray icon to see **Center**, **Left 25%**, or **Right 50%**, for example. With the balance window closed, scroll up to move right or down to move left. Each notch changes the front balance by five points and saves automatically. Master volume, rear balance and fade stay unchanged. At zero volume the tooltip shows the saved position.
+Hover over **Balance** to see the output and balance, for example **Headphones · Right 25%**. Scroll up to move right or down to move left. Each notch changes the front balance by five points. Scrolling saves automatically when the panel is closed. With the panel open, scrolling previews the adjustment until you choose **Apply**. Master volume, rear balance and fade stay unchanged. At zero volume the tooltip shows the saved position.
 
 | Keys | Action |
 | --- | --- |

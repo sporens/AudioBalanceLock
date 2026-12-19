@@ -10,9 +10,10 @@ inline int BalancePosition(float left, float right) {
 }
 
 // At zero volume the endpoint has no measurable ratio. Only then use the slider.
-inline std::wstring BalanceTip(int sliderPosition, float left, float right, bool muted) {
+inline std::wstring BalanceTip(int sliderPosition, float left, float right, bool muted,
+                               const std::wstring& label = L"Balance") {
     const int position = left > 0 || right > 0 ? BalancePosition(left, right) : sliderPosition;
-    std::wstring text = L"Balance \u00b7 ";
+    std::wstring text = label + L" \u00b7 ";
     if (position == 0) text += L"Center";
     else {
         text += position < 0 ? L"Left " : L"Right ";

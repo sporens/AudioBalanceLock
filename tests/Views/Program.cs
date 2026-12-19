@@ -60,7 +60,11 @@ internal static partial class Program
                         if (window == warning && (warning.Accept.IsVisible || !warning.Dismiss.IsVisible || !warning.Topmost))
                             throw new Exception("Unexpected warning actions.");
                         if (window == menu && menu.Commands.Items.Count != 7) throw new Exception("Tray command count");
-                        if (window == balance && balance.RearControls.IsVisible != dark) throw new Exception("Rear controls");
+                        if (window == balance)
+                        {
+                            if (balance.RearControls.IsVisible != dark) throw new Exception("Rear controls");
+                            CheckPlaybackSwitch(balance);
+                        }
                         if (window == prompt && (prompt.Attempt.Text.Length > 0) != dark) throw new Exception("Prompt reason");
                         window.Close();
                     }
@@ -197,6 +201,26 @@ internal static partial class Program
         if (TrayPlacement.Plan(bar, icons, 565, 74).Index >= 0 ||
             TrayPlacement.Plan(bar, [icons[1], icons[1]], 475, 124).Index >= 0)
             throw new Exception("Hidden or ambiguous icons must not receive keyboard input.");
+    }
+
+    private static void CheckPlaybackSwitch(BalanceWindow window)
+    {
+        NativeTray.Headphones = true;
+        window.PlaybackChanged(0);
+        if (NativeTray.Preview != null || window.OutputPicker.SelectedItem is not "Automatic · Headphones" || window.FrontBalance.Position != 35)
+            throw new Exception("The dialog did not follow playback.");
+        window.PlaybackChanged(-1);
+        if (window.FrontBalance.Position != 30 || NativeTray.Preview is not (0, 30))
+            throw new Exception("The tray wheel missed the active output.");
+        NativeTray.Preview = null;
+        window.OutputPicker.SelectedIndex = 2;
+        NativeTray.Headphones = false;
+        window.PlaybackChanged(0);
+        if (window.OutputPicker.SelectedIndex != 2 || NativeTray.Preview != null)
+            throw new Exception("Automatic routing replaced a manual selection.");
+        window.OutputPicker.SelectedIndex = 0;
+        if (window.FrontBalance.Position != (NativeTray.Rear ? 18 : -25) || NativeTray.Preview != null)
+            throw new Exception("Returning to automatic mode should read the current device without previewing.");
     }
 
     private static void CheckSettings(SettingsWindow settings)

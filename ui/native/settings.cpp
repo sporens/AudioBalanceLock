@@ -16,13 +16,26 @@ void ReadOption(const std::wstring& line, Settings& settings) {
     if (separator == std::wstring::npos) return;
     const auto name = line.substr(0, separator);
     std::wistringstream value(line.substr(separator + 1));
+    if (name == L"outputProfile") {
+        OutputBalance profile;
+        wchar_t extra;
+        if (value >> profile.deviceId >> profile.left >> profile.right >> profile.rearBalance >> profile.fade &&
+            !(value >> extra) && profile.deviceId != L"default" && profile.deviceId != settings.output.deviceId &&
+            profile.left >= 0 && profile.left <= 1 && profile.right >= 0 && profile.right <= 1 &&
+            profile.rearBalance >= -100 && profile.rearBalance <= NoRearBalance &&
+            profile.fade >= -100 && profile.fade <= 100)
+            settings.otherOutputs[profile.deviceId] = profile;
+        return;
+    }
     int first = 0;
     if (!(value >> first)) return;
     int second = 0;
     if (name == L"muteShortcut" && !(value >> second)) return;
     wchar_t extra;
     if (value >> extra) return;
-    if (name == L"windowPanStrength" && first >= 0 && first <= 100)
+    if (name == L"outputMode" && first >= 0 && first <= 2)
+        settings.mode = static_cast<OutputMode>(first);
+    else if (name == L"windowPanStrength" && first >= 0 && first <= 100)
         settings.windowPanStrength = first;
     else if (name == L"micPlacementAttempted" && first == 1)
         settings.tray.micPlacementAttempted = true;
@@ -110,7 +123,13 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
                          tray.autoMute ? 1 : 0, settings.windowPanStrength, tray.unmutePrompts ? 1 : 0,
                          tray.muteModifiers, tray.muteKey, tray.allMicrophones ? 1 : 0, tray.muteGlow ? 1 : 0,
                          tray.micPlacementAttempted ? 1 : 0, tray.balancePlacementAttempted ? 1 : 0) >= 0
-            && fflush(file) == 0 && _commit(_fileno(file)) == 0;
+            && fwprintf(file, L"outputMode=%d\n", static_cast<int>(settings.mode)) >= 0;
+        for (const auto& [id, profile] : settings.otherOutputs) {
+            if (!saved) break;
+            saved = fwprintf(file, L"outputProfile=%ls %f %f %d %d\n", id.c_str(), profile.left,
+                             profile.right, profile.rearBalance, profile.fade) >= 0;
+        }
+        saved = saved && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }
     if (saved && MoveFileExW(temporary, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
