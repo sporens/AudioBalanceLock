@@ -13,10 +13,16 @@ struct TestMic {
     std::wstring inputId;
     int mute;
     bool fails = false;
+    bool ignoresWrite = false;
+    bool unreadable = false;
+    int writes = 0;
     bool WriteMute(int state) {
-        if (fails) return false;
-        mute = state;
-        return true;
+        int device = mute;
+        return SetVerifiedMute(mute, state, [&](int target) {
+            ++writes;
+            if (!fails && !ignoresWrite) device = target;
+            return !fails;
+        }, [&] { return unreadable ? -1 : device; });
     }
 };
 
@@ -42,8 +48,21 @@ void CheckMicrophones() {
     assert(apply(1) && state() == 1);
     assert(MicrophoneGroup::MuteState(devices, true) == -1);
     headset.mute = -1;
-    assert(!apply(1) && state() == -1);
-    headset.mute = 1;
+    headset.unreadable = true;
+    const int writes = headset.writes;
+    assert(!apply(1) && state() == -1 && headset.writes == writes + 1);
+    headset.unreadable = false;
+    assert(apply(1) && state() == 1);
+    // A communications headset can be live even with the default mic muted.
+    headset.mute = 0;
+    headset.ignoresWrite = true;
+    assert(!apply(1) && state() == 0 && laptop.mute && webcam.mute);
+    headset.ignoresWrite = false;
+    assert(apply(1) && state() == 1);
+    headset.ignoresWrite = true;
+    assert(!apply(0, true) && headset.mute == 1);
+    assert(apply(1) && state() == 1);
+    headset.ignoresWrite = false;
     assert(apply(0, true) && !headset.mute && !laptop.mute && webcam.mute);
     laptop.mute = headset.mute = 1;
     assert(apply(1) && apply(0, true) && !laptop.mute && headset.mute && webcam.mute);

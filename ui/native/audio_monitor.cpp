@@ -270,10 +270,16 @@ struct Endpoint {
         }
     }
 
+    int ReadMute() const {
+        BOOL muted = FALSE;
+        return volume && SUCCEEDED(volume->GetMute(&muted)) ? !!muted : -1;
+    }
+
     bool WriteMute(int target) {
-        if (FAILED(volume->SetMute(target, &muteContext))) return false;
-        mute = target;
-        return true;
+        if (!volume) return false;
+        return SetVerifiedMute(mute, target,
+            [&](int state) { return SUCCEEDED(volume->SetMute(state, &muteContext)); },
+            [&] { return ReadMute(); });
     }
 
     ~Endpoint() {
@@ -405,8 +411,7 @@ struct Inputs {
     Capture Read(bool& outsideMute, bool& outsideUnmute) {
         Capture capture = incomplete || list.empty() ? Capture::Unknown : Capture::Idle;
         for (auto& mic : list) {
-            BOOL muted = FALSE;
-            mic->mute = mic->volume && SUCCEEDED(mic->volume->GetMute(&muted)) ? !!muted : -1;
+            mic->mute = mic->ReadMute();
             int unknown = -1;
             mic->events.lastMute.compare_exchange_strong(unknown, mic->mute);
             if (mic->events.externalMute.exchange(false)) {
@@ -527,7 +532,10 @@ bool Watch(HWND window, Listener& events) {
                 // Never retry an unsuccessful unmute on a future device.
                 if (master.target == 0) {
                     master.target = 1;
-                    inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, 1, false);
+                    if (!inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, 1, false)) {
+                        failedTarget = 1;
+                        PostMessageW(window, MuteFailed, 1, 0);
+                    }
                 }
             } else failedTarget = -1;
             mute = MicrophoneGroup::MuteState(inputs.list, inputs.incomplete);

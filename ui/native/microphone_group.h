@@ -3,6 +3,15 @@
 #include <map>
 #include <string>
 
+// The driver can accept a request without applying it, or another client
+// can change it immediately. Only the readback can confirm the tray state.
+template<class Write, class Read>
+bool SetVerifiedMute(int& actual, int target, Write write, Read read) {
+    const bool accepted = write(target);
+    actual = read();
+    return accepted && actual == target;
+}
+
 // One snapshot per master mute cycle. Keep disconnected IDs until the cycle
 // ends so reconnecting a device cannot replace its original state.
 class MicrophoneGroup {
@@ -47,7 +56,9 @@ public:
         bool ok = !incomplete;
         bool selected = false;
         for (auto& mic : list) {
-            if (mic->mute < 0) {
+            // If a read failed, still attempt to close an input. Never open
+            // one whose previous state is unknown.
+            if (mic->mute < 0 && !target) {
                 ok = false;
                 continue;
             }
