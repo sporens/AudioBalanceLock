@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -15,6 +16,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        CheckInstallerDialog();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
@@ -32,12 +34,16 @@ internal static partial class Program
                     app.ThemeMode = dark ? ThemeMode.Dark : ThemeMode.Light;
 #pragma warning restore WPF0001
                     NativeTray.Muted = NativeTray.Rear = dark;
+                    var update = AppDialog.Update(new Version(1, 8, 5));
+                    var warning = new AppDialog("Could not mute all microphones",
+                        "Windows could not mute every requested input. A microphone may still be live.") { Topmost = true };
                     var settings = new SettingsWindow(0, () => { });
                     var menu = new TrayMenuWindow(0, 0, 0, () => { }, () => { });
                     var balance = new BalanceWindow(0);
                     var prompt = new MicPrompt(dark ? 0x80000001u : 1u, () => { });
                     foreach (var (name, window) in new (string, Window)[] {
-                        ("balance", balance), ("tray", menu), ("settings", settings), ("prompt", prompt) })
+                        ("balance", balance), ("tray", menu), ("settings", settings), ("prompt", prompt),
+                        ("update", update), ("warning", warning) })
                     {
                         window.WindowStartupLocation = WindowStartupLocation.Manual;
                         window.Left = window.Top = -4000;
@@ -47,14 +53,22 @@ internal static partial class Program
                         if (args.Length == 1)
                             Capture(window, Path.Combine(args[0], $"{name}-{(dark ? "dark" : "light")}.png"));
                         if (window == settings) CheckSettings(settings);
+                        if (window == update && (!update.Accept.IsVisible || !update.Dismiss.IsDefault ||
+                            !update.Dismiss.IsCancel || update.Accept.IsDefault ||
+                            !update.Details.Text.Contains("1.8.5") || update.ActionLabel.Text != "_Update and restart"))
+                            throw new Exception("Update confirmation must require an explicit action.");
+                        if (window == warning && (warning.Accept.IsVisible || !warning.Dismiss.IsVisible || !warning.Topmost))
+                            throw new Exception("Unexpected warning actions.");
                         if (window == menu && menu.Commands.Items.Count != 7) throw new Exception("Tray command count");
                         if (window == balance && balance.RearControls.IsVisible != dark) throw new Exception("Rear controls");
                         if (window == prompt && (prompt.Attempt.Text.Length > 0) != dark) throw new Exception("Prompt reason");
                         window.Close();
                     }
                 }
+                await CheckDialogActions();
+                await CheckDialogKeyboard();
                 Console.WriteLine("Light and dark view checks passed.");
-                app.Shutdown(0);
+                Dispatcher.ExitAllFrames();
             }
             catch (Exception error)
             {
@@ -62,7 +76,58 @@ internal static partial class Program
                 app.Shutdown(1);
             }
         };
-        return app.Run();
+        int result = app.Run();
+        if (result == 0)
+        {
+            // The tray releases its mutex before relaunch. XAML must still load.
+            CheckInstallerDialog();
+            app.Shutdown();
+            Dispatcher.Run();
+        }
+        return result;
+    }
+
+    // The update helper runs on an STA without an Application or App.xaml.
+    private static void CheckInstallerDialog()
+    {
+        var dialog = new AppDialog("Update failed", "Could not install the update.")
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = -4000,
+            ShowInTaskbar = false, Opacity = 0
+        };
+        bool themed = false;
+        dialog.ContentRendered += (_, _) =>
+        {
+            themed = dialog.Background != null && dialog.Details.Foreground != null;
+            dialog.Dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        dialog.ShowDialog();
+        if (!themed) throw new Exception("Installer warning has no theme.");
+    }
+
+    private static async Task CheckDialogActions()
+    {
+        var owner = new Window { ShowActivated = false, ShowInTaskbar = false, Left = -4000, Top = -4000 };
+        owner.Show();
+        foreach (var action in new[] { "cancel", "close", "accept" })
+        {
+            var dialog = AppDialog.Update(new Version(2, 0));
+            dialog.ShowActivated = false;
+            dialog.Opacity = 0;
+            var result = dialog.PresentAsync(owner);
+            if (owner.IsEnabled || dialog.Owner != owner) throw new Exception("Missing confirmation owner.");
+            if (action == "close") dialog.Close();
+            else (action == "accept" ? dialog.Accept : dialog.Dismiss).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (await result != (action == "accept") || !owner.IsEnabled)
+                throw new Exception("Incorrect update decision or owner state.");
+        }
+        var confirmation = AppDialog.Update(new Version(2, 0));
+        confirmation.ShowActivated = false;
+        confirmation.Opacity = 0;
+        var pending = confirmation.PresentAsync(owner);
+        owner.Close();
+        if (await pending.WaitAsync(TimeSpan.FromSeconds(3)))
+            throw new Exception("Closing About cannot authorize an update.");
     }
 
     private static void CheckTrayPromotion()
@@ -125,6 +190,8 @@ internal static partial class Program
 
     private static void CheckSettings(SettingsWindow settings)
     {
+        if (settings.Balance.Content is not "Balance" || !settings.TrayAction.Text.Contains("Balance"))
+            throw new Exception("Unexpected tray icon label.");
         if (settings.Both.IsChecked != true || settings.UnmutePrompts.IsChecked != true)
             throw new Exception("Failed to read tray preferences.");
         if (settings.AllMicrophones.IsChecked != true) throw new Exception("Missing microphone scope.");

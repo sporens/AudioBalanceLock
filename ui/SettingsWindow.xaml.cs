@@ -37,10 +37,10 @@ public partial class SettingsWindow : Window
                 bool microphone = options.HasFlag(TrayOptions.MicrophoneIcon);
                 bool speaker = options.HasFlag(TrayOptions.SpeakerIcon);
                 Microphone.IsChecked = microphone && !speaker;
-                Speaker.IsChecked = speaker && !microphone;
+                Balance.IsChecked = speaker && !microphone;
                 Both.IsChecked = speaker && microphone;
                 Placement.Visibility = microphone ? Visibility.Visible : Visibility.Collapsed;
-                TrayAction.Text = speaker && microphone ? "Speaker adjusts balance. Microphone toggles mute."
+                TrayAction.Text = speaker && microphone ? "Balance opens the audio controls. Microphone toggles mute."
                     : microphone ? "Click the icon to mute or unmute the microphone."
                                  : "Click the icon to adjust audio balance.";
                 foreach (var (control, flag, _) in settings)
@@ -56,13 +56,13 @@ public partial class SettingsWindow : Window
         {
             if (refreshing) return;
             MoveStatus.Text = "";
-            var command = sender == Speaker ? TrayCommand.SelectSpeaker :
+            var command = sender == Balance ? TrayCommand.SelectSpeaker :
                 sender == Microphone ? TrayCommand.SelectMicrophone : TrayCommand.SelectBoth;
             NativeTray.ExecuteTrayCommand(owner, command, 0, 0);
             Refresh();
         }
         Both.Checked += SwitchTrayIcon;
-        Speaker.Checked += SwitchTrayIcon;
+        Balance.Checked += SwitchTrayIcon;
         Microphone.Checked += SwitchTrayIcon;
 
         foreach (var (control, _, command) in settings)

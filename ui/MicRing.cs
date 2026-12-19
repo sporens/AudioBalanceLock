@@ -104,9 +104,18 @@ internal sealed class MicRing : DispatcherObject
             RestoreIcon();
             return;
         }
-        UpdateIcon(state);
-        if (watch == null) watch = new TaskbarWatch(this);
-        else watch.Signal();
+        try
+        {
+            UpdateIcon(state);
+            if (watch == null) watch = new TaskbarWatch(this);
+            else watch.Signal();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("Microphone overlay unavailable: {0}", error);
+            StopWatching();
+            RestoreIcon();
+        }
     }
 
     private void StopWatching()

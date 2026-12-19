@@ -8,7 +8,7 @@ Keep your left and right speaker levels in proportion as the volume changes. Mut
 
 1. Download one executable for your PC. Choose **x64** for most Intel and AMD PCs, **ARM64** for Windows on Arm, or **x86** for 32-bit Windows. The standard edition includes .NET. **Compact** needs the matching .NET 10 Desktop Runtime.
 2. Run the file from a folder where you can save changes. The app stores preferences in `bal.txt` beside the executable. It opens in the notification area.
-3. Click the **speaker** to set balance. Choose an output, adjust the slider while listening, and select **Apply**. Choose **Windows default output** to follow output changes.
+3. Click the **Balance** icon. Choose an output, adjust the slider while listening, and select **Apply**. Choose **Windows default output** to follow output changes.
 4. Click the **microphone** to toggle mute. Right-click either icon for **Settings…**, **Microphone privacy settings**, or **Exit**.
 5. Under **Settings → Microphone**, choose **Mute all microphones** if you use different inputs for different apps. New installations have it on. Upgrades keep the previous default-only behaviour until you turn it on.
 
@@ -84,7 +84,7 @@ Right-click a tray icon and choose **Settings… → Microphone**.
 
 The experimental overlay recognizes the Windows microphone privacy indicator and call controls such as Teams on English Windows 11 taskbars. For a consistent position, use [Show mic next to system controls](#show-the-microphone-next-to-the-system-controls) once while idle.
 
-When Windows switches between the two controls in one slot, the app reuses one overlay. If Windows displays separate microphone buttons, each gets the same master mute controls. The speaker stays visible if selected. The app leaves ambiguous controls and indicators shared with camera or location activity alone.
+When Windows switches between the two controls in one slot, the app reuses one overlay. If Windows displays separate microphone buttons, each gets the same master mute controls. The Balance icon stays visible if selected. The app leaves ambiguous controls and indicators shared with camera or location activity alone.
 
 The app keeps its own microphone registered but hidden while an overlay is visible. When capture ends, the overlay switches to the idle artwork until the last matching Windows button disappears. The ordinary tray icon then returns. [Windows placement test and limitations](docs/windows-tray-investigation.md)
 
@@ -98,7 +98,9 @@ The app briefly focuses the taskbar and uses **Alt+Shift+Right** to move the mic
 
 ## Tray and keyboard controls
 
-In **Settings → Application**, choose **Speaker**, **Microphone**, or **Both**. Both are visible by default. If you previously hid the speaker, the app keeps the microphone-only layout. Enable **Start at sign-in** to run automatically for your Windows account.
+In **Settings → Application**, choose **Balance**, **Microphone**, or **Both**. Both are visible by default. If you previously hid the Balance icon, the app keeps the microphone-only layout. Enable **Start at sign-in** to run automatically for your Windows account.
+
+Hover over **Balance** to see the measured balance and current left and right playback levels. When both levels are zero, the tooltip shows the slider position. For example, **Right 50%** means the left channel plays at half the right channel’s level. At 80% master volume, the tooltip shows **Left 40%** and **Right 80%**. Scrolling over the icon leaves the volume unchanged.
 
 | Keys | Action |
 | --- | --- |
@@ -125,7 +127,11 @@ Switches and icon choices save immediately. The shortcut editor has its own **Sa
 
 ## Updates and removal
 
-Published builds check GitHub for updates at startup. Choose **About… → Check for updates** to check manually. **Update and restart** downloads the matching architecture and edition, verifies its SHA-256 checksum, and keeps the prior executable with a `.previous` suffix. The installer retries temporary file locks for about ten seconds per operation. A checksum mismatch stops the update. The release’s `SHA256SUMS.txt` lists all six downloads.
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/update-dark.png"><img src="docs/images/update-light.png" width="432" alt="Update available dialog with Update and restart and Cancel buttons"></picture>
+
+Published builds check GitHub for updates at startup. Choose **About… → Check for updates** to check manually. **Update and restart** downloads the matching architecture and edition, verifies its SHA-256 checksum, and keeps the prior executable with a `.previous` suffix. The installer retries temporary file locks for about ten seconds per operation. A checksum mismatch stops the update. If the new app exits before confirming startup, the installer attempts to restore the previous version. If startup is still unconfirmed after 30 seconds and the app is running, the installer shows the backup location. Check the tray and microphone mute state. The release’s `SHA256SUMS.txt` lists all six downloads.
+
+Update and restart confirmations default to **Cancel**. Press **Tab** to switch buttons and **Enter** or **Space** to activate the focused button. **Esc** and **Alt+F4** dismiss the dialog. **Alt+U** updates, **Alt+R** restarts from the balance error dialog, and **Alt+C** cancels or closes. **Ctrl+C** copies the dialog text.
 
 To remove the app, turn off **Start at sign-in**, choose **Exit**, then remove the executable, its backup, and `bal.txt` if you no longer need the preferences. To move it, disable startup before moving the files and re-enable it from the new location.
 

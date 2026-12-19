@@ -56,8 +56,8 @@ public partial class TrayMenuWindow : Window
         catch (Exception error)
         {
             Trace.TraceWarning("Could not open microphone settings: {0}", error);
-            MessageBox.Show("Open Settings, then Privacy & security, then Microphone.",
-                "Could not open microphone privacy settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.Warn("Could not open microphone privacy settings",
+                "Open Windows Settings, then Privacy & security, then Microphone.");
         }
     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -58,7 +59,33 @@ namespace AudioBalanceLock
             }
             finally { File.Delete(path); }
             CheckFileContention();
+            CheckStartupConfirmation();
             Console.WriteLine("Offline update checks passed.");
+        }
+
+        private static void CheckStartupConfirmation()
+        {
+            using var current = Process.GetCurrentProcess();
+            using var ready = new ManualResetEvent(false);
+            if (UpdateInstaller.WaitForStartup(current, ready, TimeSpan.Zero))
+                throw new Exception("Unconfirmed startup was accepted.");
+            ready.Set();
+            if (!UpdateInstaller.WaitForStartup(current, ready, TimeSpan.FromSeconds(1)))
+                throw new Exception("Startup signal was ignored.");
+
+            foreach (int code in new[] { 0, 1 })
+            {
+                ready.Reset();
+                using var exited = Process.Start(new ProcessStartInfo(
+                    Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/d /c exit {code}") { CreateNoWindow = true })!;
+                if (!exited.WaitForExit(5000)) throw new Exception("Test process did not exit.");
+                try
+                {
+                    UpdateInstaller.WaitForStartup(exited, ready, TimeSpan.Zero);
+                    throw new Exception("Early exit did not trigger recovery.");
+                }
+                catch (InvalidOperationException) when (exited.ExitCode == code) { }
+            }
         }
 
         private static void CheckFileContention()

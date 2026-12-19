@@ -173,7 +173,16 @@ internal static class UpdateInstaller
             });
             replaced = true;
             step = "starting the updated app";
-            StartInstalled(target, token, args[4]);
+            if (!StartInstalled(target, token, args[4]))
+            {
+                // A slow process may still become ready. Do not replace its image
+                // or launch another copy. Keep the verified backup at its unique path.
+                installLock.ReleaseMutex();
+                ownsLock = false;
+                UpdateInteraction.ShowError("The updated app is still running but did not confirm startup within 30 seconds. " +
+                    "Check the tray and microphone mute state. The previous version is saved at:\n\n" + backup);
+                return 1;
+            }
             KeepPreviousVersion(backup, target + ".previous");
             return 0;
         }
@@ -201,15 +210,20 @@ internal static class UpdateInstaller
                 installLock.ReleaseMutex();
                 ownsLock = false;
             }
-            UpdateInteraction.ShowError(message);
+            // Resume protection before waiting for the user to dismiss the error.
             if (parentExited && originalHash != null && File.Exists(target))
             {
-                try { StartInstalled(target, token, originalHash); }
+                try
+                {
+                    if (!StartInstalled(target, token, originalHash))
+                        message += "\n\nThe previous version did not confirm startup. Check the tray and microphone mute state.";
+                }
                 catch (Exception recoveryError)
                 {
-                    UpdateInteraction.ShowError($"Could not reopen Audio Balance Lock.\n\n{recoveryError.Message}");
+                    message += $"\n\nCould not reopen Audio Balance Lock.\n\n{recoveryError.Message}";
                 }
             }
+            UpdateInteraction.ShowError(message);
             return 1;
         }
         finally
@@ -248,7 +262,7 @@ internal static class UpdateInstaller
         }
     }
 
-    private static void StartInstalled(string target, string token, string expectedHash)
+    private static bool StartInstalled(string target, string token, string expectedHash)
     {
         using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyEventName(token));
         var launch = new ProcessStartInfo(target);
@@ -263,16 +277,23 @@ internal static class UpdateInstaller
             launched = Process.Start(launch) ?? throw new InvalidOperationException("The executable could not start.");
         });
         using var process = launched!;
+        return WaitForStartup(process, ready, TimeSpan.FromSeconds(30));
+    }
+
+    internal static bool WaitForStartup(Process process, WaitHandle ready, TimeSpan timeout)
+    {
+        // A second tray instance can exit successfully without starting the new version.
+        // Only the per-installation signal from the running app confirms startup.
         var wait = Stopwatch.StartNew();
-        while (wait.Elapsed < TimeSpan.FromSeconds(30))
+        while (true)
         {
-            if (ready.WaitOne(100)) return;
-            if (!process.HasExited) continue;
-            if (process.ExitCode == 0) return; // Another tray instance may already be running.
-            throw new InvalidOperationException($"The executable exited with error code {process.ExitCode}.");
+            var remaining = timeout - wait.Elapsed;
+            bool signaled = ready.WaitOne((int)Math.Clamp(remaining.TotalMilliseconds, 0, 100));
+            if (process.HasExited)
+                throw new InvalidOperationException($"The app exited before startup was confirmed (exit code {process.ExitCode}).");
+            if (signaled) return true;
+            if (wait.Elapsed >= timeout) return false;
         }
-        // A slow startup or a build with updates disabled can leave the process running without a signal.
-        Trace.TraceWarning("The relaunched executable did not confirm tray startup. The previous version is available for recovery.");
     }
 
     private static void KeepPreviousVersion(string backup, string destination)

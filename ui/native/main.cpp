@@ -1,6 +1,5 @@
 #include <windows.h>
 #include <windowsx.h>
-#include <commctrl.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include "audio_monitor.h"
@@ -18,6 +17,7 @@
 
 #include "../../app-resource.h"
 #include "com_ptr.h"
+#include "balance_tip.h"
 #include "settings.h"
 #include "mute_glow.h"
 #include "window_balance.h"
@@ -26,7 +26,6 @@
 #pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "Advapi32.lib")
-#pragma comment(lib, "Comctl32.lib")
 #endif
 
 // Settings and audio state are owned by the tray thread.
@@ -94,6 +93,17 @@ UINT g_taskbarCreated = 0;
 using ShowPopupCallback = void (*)(HWND, LONG, LONG);
 using ShowNoticeCallback = void (*)(HWND);
 using AppCallback = void (*)();
+using WarningCallback = void (*)(const wchar_t*, const wchar_t*, BOOL);
+WarningCallback g_showWarning = nullptr;
+
+void Warn(const wchar_t* heading, const wchar_t* message, BOOL urgent = FALSE) {
+    g_showWarning(heading, message, urgent);
+}
+
+void WarnSave(const wchar_t* heading) {
+    Warn(heading, L"Check that you have permission to write to the app folder.");
+}
+
 ShowPopupCallback g_showBalancePopup = nullptr;
 ShowPopupCallback g_showTrayPopup = nullptr;
 ShowNoticeCallback g_showRestoreNotice = nullptr;
@@ -466,6 +476,34 @@ struct BalancePreview {
 
 BalancePreview g_preview;
 
+// Use actual front-channel levels after the balance lock or preview has run.
+// Skip hidden icons and avoid shell updates when rounding gives the same text.
+void RefreshBalanceTip(bool registering = false) {
+    if (!g_speaker.added && !registering) return;
+    float left = 0, right = 0;
+    BOOL muted = FALSE;
+    const bool available = g_endpointVolume &&
+        SUCCEEDED(g_endpointVolume->GetChannelVolumeLevelScalar(0, &left)) &&
+        SUCCEEDED(g_endpointVolume->GetChannelVolumeLevelScalar(1, &right));
+    if (available) g_endpointVolume->GetMute(&muted);
+    const int position = g_preview.targetsLockedDevice && g_preview.adjusting
+        ? BalancePosition(g_preview.previewLeft, g_preview.previewRight)
+        : BalancePosition(g_settings.output.left, g_settings.output.right);
+    const auto tip = available ? BalanceTip(position, left, right, muted != FALSE)
+                               : std::wstring(L"Balance\nStereo output unavailable");
+    if (tip == g_speaker.data.szTip) return;
+    if (g_speaker.added) {
+        NOTIFYICONDATAW update{};
+        update.cbSize = sizeof(update);
+        update.hWnd = g_speaker.data.hWnd;
+        update.uID = g_speaker.data.uID;
+        update.uFlags = NIF_TIP | NIF_SHOWTIP;
+        lstrcpynW(update.szTip, tip.c_str(), ARRAYSIZE(update.szTip));
+        if (!Shell_NotifyIconW(NIM_MODIFY, &update)) return;
+    }
+    lstrcpynW(g_speaker.data.szTip, tip.c_str(), ARRAYSIZE(g_speaker.data.szTip));
+}
+
 BalanceResult ApplyPreviewBalance() {
     return ApplyBalanceRatio(g_preview.volume.get(), g_preview.previewLeft, g_preview.previewRight,
                              g_preview.rearChannel, g_preview.rearBalance, g_preview.fade);
@@ -514,8 +552,9 @@ void EndBalancePreview(bool restore) {
             ApplyBalanceRatio(g_preview.volume.get(), g_preview.originalLeft, g_preview.originalRight);
         }
     }
-    g_preview.volume.reset();
+    const bool refreshTip = restore && g_preview.adjusting && g_preview.targetsLockedDevice;
     g_preview = {};
+    if (refreshTip) RefreshBalanceTip();
 }
 
 const OutputDevice* OutputAt(int selected) {
@@ -561,11 +600,7 @@ void PreviewBalance(const OutputDevice* device, int position, int rearBalance, i
     g_preview.fade = fade;
     g_preview.adjusting = true;
     ApplyPreviewBalance();
-}
-
-int BalancePosition(float left, float right) {
-    const float peak = (std::max)(left, right);
-    return peak > 0.0f ? static_cast<int>(std::lround(100.0f * (right - left) / peak)) : 0;
+    if (g_preview.targetsLockedDevice) RefreshBalanceTip();
 }
 
 bool ReadOutputBalance(const OutputDevice* device, int& position, int& rearBalance, int& fade) {
@@ -689,6 +724,7 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     AdoptAudioEndpoint(g_preview.endpoint.get(), g_preview.volume.get(), callback);
     g_settings = std::move(updated);
     EndBalancePreview(false);
+    RefreshBalanceTip();
     AudioMonitor::SelectOutput(g_settings.output.deviceId, g_settings.tray.panWindows);
     return CommitResult::Success;
 }
@@ -732,33 +768,6 @@ BALANCE_EXPORT int ApplyBalanceDevice(HWND owner, int index, int position, int r
 BALANCE_EXPORT void EndBalanceEdit() {
     EndBalancePreview(true);
     g_balanceDevices.clear();
-}
-
-BALANCE_EXPORT BOOL ConfirmAction(HWND owner, const wchar_t* instruction, const wchar_t* details,
-                                  const wchar_t* action, BOOL warning) {
-    constexpr int actionButton = 100;
-    const TASKDIALOG_BUTTON button{actionButton, action};
-    TASKDIALOGCONFIG dialog{};
-    dialog.cbSize = sizeof(dialog);
-    dialog.hwndParent = IsWindowVisible(owner) ? owner : nullptr;
-    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-    dialog.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-    dialog.pszWindowTitle = L"Audio Balance Lock";
-    dialog.pszMainIcon = warning ? TD_WARNING_ICON : TD_INFORMATION_ICON;
-    dialog.pszMainInstruction = instruction;
-    dialog.pszContent = details;
-    dialog.cButtons = 1;
-    dialog.pButtons = &button;
-    dialog.nDefaultButton = IDCLOSE;
-
-    int selection = IDCLOSE;
-    if (SUCCEEDED(TaskDialogIndirect(&dialog, &selection, nullptr, nullptr)))
-        return selection == actionButton;
-
-    const std::wstring message = std::wstring(instruction) + L"\n\n" + details + L"\n\n" + action + L"?";
-    return MessageBoxW(owner, message.c_str(), L"Audio Balance Lock",
-                       MB_YESNO | (warning ? MB_ICONWARNING : MB_ICONINFORMATION) |
-                       MB_DEFBUTTON2) == IDYES;
 }
 
 BALANCE_EXPORT BOOL IsBalanceTrayIconPoint(LONG x, LONG y) {
@@ -921,6 +930,7 @@ bool ApplyTrayIcons(TrayIcons icons) {
     // Add the replacement before withdrawing the old icon.
     if (icons == TrayIcons::Microphone)
         return ShowMicrophone(true) && g_speaker.SetVisible(false);
+    if (!g_speaker.added) RefreshBalanceTip(true);
     const bool speaker = g_speaker.SetVisible(true);
     if (icons == TrayIcons::Speaker) return speaker && ShowMicrophone(false);
     return ShowMicrophone(true) && speaker;
@@ -940,8 +950,7 @@ static_assert(!ShowMuteGlow(false, Capture::Active, 1));
 void RefreshMuteGlow(bool rebuild = false) {
     const bool visible = ShowMuteGlow(g_settings.tray.muteGlow, g_capture, g_micState);
     if (!MuteGlow::Update(g_nativeModule, visible, rebuild))
-        MessageBoxW(g_microphone.data.hWnd, L"Windows could not display the mute glow.",
-                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        Warn(L"Mute glow unavailable", L"Windows could not display the red glow during muted recording.");
 }
 
 // Windows can keep its privacy button after the last capture session ends.
@@ -999,8 +1008,8 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
     switch (static_cast<TrayCommand>(selected)) {
     case TrayCommand::Restore:
         if (RestoreBalance() == BalanceResult::Failed)
-            MessageBoxW(hwnd, L"The selected output is unavailable or could not be updated.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            Warn(L"Could not restore balance", L"Check that the selected audio output is connected and available.");
+        RefreshBalanceTip();
         break;
     case TrayCommand::Configure:
         ShowBalanceWindow(hwnd, {x, y});
@@ -1017,12 +1026,10 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             command == TrayCommand::SelectMicrophone ? TrayIcons::Microphone : TrayIcons::Both;
         if (!ApplyTrayIcons(preferences.icons)) {
             ApplyTrayIcons(g_settings.tray.icons);
-            MessageBoxW(hwnd, L"Windows could not update the tray icon.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            Warn(L"Could not change tray icons", L"Windows could not apply the selected tray icons. Try again.");
         } else if (!SaveTrayPreferences(preferences)) {
             ApplyTrayIcons(g_settings.tray.icons);
-            MessageBoxW(hwnd, L"Could not save the tray setting. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the tray setting");
         }
         break;
     }
@@ -1030,14 +1037,12 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         auto preferences = g_settings.tray;
         preferences.notifyOnRestore = !preferences.notifyOnRestore;
         if (!SaveTrayPreferences(preferences))
-            MessageBoxW(hwnd, L"Could not save the notification setting. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the notification setting");
         break;
     }
     case TrayCommand::ToggleStartup:
         if (!SetStartAtSignIn(!StartsAtSignIn())) {
-            MessageBoxW(hwnd, L"Windows could not update the startup setting.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            Warn(L"Could not change startup settings", L"Windows could not update whether Audio Balance Lock starts at sign-in.");
         }
         break;
     case TrayCommand::ToggleWindowBalance: {
@@ -1045,14 +1050,12 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         const bool enable = !preferences.panWindows;
         preferences.panWindows = enable;
         if (enable && !WindowBalance::Start(hwnd, g_settings.windowPanStrength, g_showMoveNotice)) {
-            MessageBoxW(hwnd, L"Windows could not start tracking window positions.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            Warn(L"Window balance unavailable", L"Windows could not start tracking window positions.");
             break;
         }
         if (!SaveTrayPreferences(preferences)) {
             if (enable) WindowBalance::Stop();
-            MessageBoxW(hwnd, L"Could not save the window balance setting. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the window balance setting");
             break;
         }
         if (!enable) WindowBalance::Stop();
@@ -1066,8 +1069,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             AudioMonitor::SetUnmutePrompts(preferences.unmutePrompts);
             if (!preferences.unmutePrompts) g_micChanged();
         } else {
-            MessageBoxW(hwnd, L"Could not save the unmute prompt setting. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the unmute prompt setting");
         }
         break;
     }
@@ -1075,8 +1077,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         auto preferences = g_settings.tray;
         preferences.muteGlow = !preferences.muteGlow;
         if (SaveTrayPreferences(preferences)) RefreshMuteGlow();
-        else MessageBoxW(hwnd, L"Could not save the mute glow setting. Check write access to the app folder.",
-                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        else WarnSave(L"Could not save the mute glow setting");
         break;
     }
     case TrayCommand::ToggleAllMicrophones: {
@@ -1087,8 +1088,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             UpdateMicState(Capture::Unknown, -1);
             AudioMonitor::SetAllMicrophones(preferences.allMicrophones);
         } else {
-            MessageBoxW(hwnd, L"Could not save the microphone scope. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the microphone scope");
         }
         break;
     }
@@ -1098,22 +1098,19 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         if (SaveTrayPreferences(preferences))
             AudioMonitor::SetAutoMute(preferences.autoMute);
         else
-            MessageBoxW(hwnd, L"Could not save the auto-mute setting. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the auto-mute setting");
         break;
     }
     case TrayCommand::ToggleMicRing: {
         auto preferences = g_settings.tray;
         preferences.micRing = !preferences.micRing;
         if (!SaveTrayPreferences(preferences))
-            MessageBoxW(hwnd, L"Could not save the microphone ring setting. Check write access to the app folder.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            WarnSave(L"Could not save the red mic overlay setting");
         break;
     }
     case TrayCommand::ToggleMicMute:
         if (g_micState >= 0) AudioMonitor::SetMicMute(g_micState == 0, g_micBinding);
-        else MessageBoxW(hwnd, L"Microphone control is unavailable.",
-                         L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        else Warn(L"Microphone unavailable", L"Check that a microphone is connected and enabled in Windows.");
         break;
     }
 }
@@ -1182,6 +1179,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_preview.targetsLockedDevice = false;
             AudioMonitor::Reconnect();
         }
+        RefreshBalanceTip();
         return 0;
     }
     if (msg == WM_DISPLAYCHANGE) WindowBalance::DisplayChanged();
@@ -1192,27 +1190,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == AudioMonitor::PlaybackChanged) {
         AudioMonitor::AcknowledgePlayback();
         RefreshAudioEndpoint(hwnd);
+        RefreshBalanceTip();
         return 0;
     }
     if (msg == AudioMonitor::MonitorStopped) {
         g_micBinding = 0;
         UpdateMicState(Capture::Unknown, -1);
         g_micChanged();
-        MessageBoxW(hwnd, L"Audio monitoring stopped. The microphone mute lock is unavailable. Restart Audio Balance Lock.",
-                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        Warn(L"Audio monitoring stopped", L"The microphone mute lock is unavailable. Restart Audio Balance Lock.", TRUE);
         return 0;
     }
     if (msg == AudioMonitor::MuteWatchFailed) {
-        MessageBoxW(hwnd, L"Windows microphone notifications are unavailable. The mute lock may miss changes.",
-                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        Warn(L"Microphone notifications unavailable", L"The mute lock may miss changes. Check the microphone mute state before speaking.", TRUE);
         return 0;
     }
     if (msg == AudioMonitor::MuteFailed) {
         const auto message = wParam
             ? L"Windows could not mute every requested input. A microphone may still be live."
             : L"Windows could not unmute one or more microphones.";
-        MessageBoxW(hwnd, message, L"Audio Balance Lock",
-                    MB_OK | MB_ICONWARNING | MB_TOPMOST);
+        Warn(wParam ? L"Could not mute all microphones" : L"Could not unmute microphones", message, TRUE);
         return 0;
     }
     if (msg == AudioMonitor::MicChangedMessage) {
@@ -1240,7 +1236,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback showBalance,
                                  AppCallback runApp, AppCallback shutdownApp,
                                  ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
-                                 WindowBalance::MoveNotice showMoveNotice, AppCallback micChanged) {
+                                 WindowBalance::MoveNotice showMoveNotice, AppCallback micChanged,
+                                 WarningCallback showWarning) {
+    g_showWarning = showWarning;
     g_micChanged = micChanged;
     const HINSTANCE hInstance = g_nativeModule;
     g_showBalancePopup = showBalance;
@@ -1287,14 +1285,12 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     }
     if (g_settings.tray.panWindows && !WindowBalance::Start(hwnd, g_settings.windowPanStrength, g_showMoveNotice)) {
         g_settings.tray.panWindows = false;
-        MessageBoxW(hwnd, L"Windows could not start tracking window positions.",
-                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        Warn(L"Window balance unavailable", L"Windows could not start tracking window positions.");
     }
     RefreshAudioEndpoint(hwnd);
 
     g_speaker.Initialize(hwnd, 1, kTrayMessage);
     g_microphone.Initialize(hwnd, 2, kMicMessage);
-    lstrcpyW(g_speaker.data.szTip, L"Audio Balance Lock");
     const auto iconPath = ConfigPath().parent_path() / L"app.ico";
     const int iconWidth = GetSystemMetrics(SM_CXSMICON);
     const int iconHeight = GetSystemMetrics(SM_CYSMICON);
@@ -1309,8 +1305,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     AudioMonitor::SetAllMicrophones(g_settings.tray.allMicrophones);
     AudioMonitor::SetAutoMute(g_settings.tray.autoMute);
     if (!AudioMonitor::Start(hwnd, g_settings.output.deviceId, g_settings.tray.panWindows))
-        MessageBoxW(hwnd, L"Audio change notifications are unavailable. Restart Audio Balance Lock.",
-                    L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+        Warn(L"Audio notifications unavailable", L"The microphone mute lock is unavailable. Restart Audio Balance Lock to resume monitoring audio changes.", TRUE);
     const bool iconVisible = ApplyTrayIcons(g_settings.tray.icons);
     const auto& tray = g_settings.tray;
     if (tray.muteKey) {
@@ -1318,8 +1313,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
             RegisterHotKey(hwnd, 1, tray.muteModifiers | MOD_NOREPEAT, tray.muteKey))
             g_muteHotkeyId = 1;
         else
-            MessageBoxW(hwnd, L"The mute shortcut is unavailable. Choose another shortcut in Settings.",
-                        L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
+            Warn(L"Mute shortcut unavailable", L"Choose another shortcut in Settings.");
     }
     if (!iconVisible && !startedWithWindows) {
         PostMessageW(hwnd, kOpenMenuMessage, 0, 0);

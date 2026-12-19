@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Interop;
 using AudioBalanceLock.Updates;
 
 namespace AudioBalanceLock;
@@ -59,20 +58,26 @@ public partial class App
             }
 
             report?.Invoke($"Version {release.Version} is available.");
-            nint handle = owner == null ? 0 : new WindowInteropHelper(owner).Handle;
-            if (!UpdateInteraction.Confirm(release.Version, handle)) return;
+            if (!await AppDialog.Update(release.Version).PresentAsync(owner) ||
+                cancellation.IsCancellationRequested || restartRequested) return;
 
             preparingUpdate = true;
             report?.Invoke("Downloading and verifying the update…");
             using var update = await UpdateInstaller.PrepareAsync(release, cancellation);
             if (cancellation.IsCancellationRequested || restartRequested) return;
 
+            // A balance error may have appeared during confirmation or download.
+            // Do not race its restart action against the installer's relaunch.
+            if (showingBalanceError)
+                throw new InvalidOperationException("Close the audio balance error dialog and try again.");
+            installingUpdate = true;
             report?.Invoke("Starting the update installer…");
             await update.StartAsync(cancellation);
             Shutdown();
         }
         catch (Exception error)
         {
+            installingUpdate = false;
             if (cancellation.IsCancellationRequested) return;
             string message = preparingUpdate ? "Could not prepare the update." : "Could not check GitHub for updates.";
             if (preparingUpdate && (owner == null || !owner.IsVisible))

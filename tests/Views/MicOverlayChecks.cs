@@ -38,6 +38,12 @@ internal static partial class Program
         targets.Add(MicTarget.Privacy, privacy);
         targets.Add(MicTarget.Call, call);
         Verify(targets, call, privacy);
+        NativeTray.RejectOverlay = true;
+        ring.ApplyTargets(targets);
+        if (NativeTray.Decorated || Overlays().Any(w => w.IsVisible))
+            throw new Exception("Tray registration failure left an overlay covering Explorer.");
+        NativeTray.RejectOverlay = false;
+        Verify(targets, call, privacy);
         var anchors = new System.Collections.Generic.HashSet<int>();
         foreach (var window in Overlays().Where(w => w.IsVisible))
         {

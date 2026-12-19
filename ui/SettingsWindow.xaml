@@ -156,7 +156,7 @@
                         <StackPanel Margin="14,11">
                             <TextBlock Text="Tray icons" FontWeight="SemiBold" />
                             <UniformGrid Columns="3" Margin="0,4,0,0">
-                                <RadioButton x:Name="Speaker" Content="Speaker" GroupName="TrayIcon" />
+                                <RadioButton x:Name="Balance" Content="Balance" GroupName="TrayIcon" />
                                 <RadioButton x:Name="Microphone" Content="Microphone" GroupName="TrayIcon" />
                                 <RadioButton x:Name="Both" Content="Both" GroupName="TrayIcon" />
                             </UniformGrid>

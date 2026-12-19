@@ -1,4 +1,5 @@
 #include "../ui/native/settings.h"
+#include "../ui/native/balance_tip.h"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -49,6 +50,21 @@ void CheckMicrophones() {
 
 int main(int argc, char** argv) {
     CheckMicrophones();
+    assert(BalanceTip(BalancePosition(.5f, 1.f), .4f, .8f, false) ==
+           L"Balance \u00b7 Right 50%\nLeft 40%    Right 80%");
+    assert(BalanceTip(BalancePosition(1.f, 0.f), 1.f, 0.f, true) ==
+           L"Balance \u00b7 Left 100% (muted)\nLeft 100%    Right 0%");
+    assert(BalanceTip(BalancePosition(1.f, .75f), 0, 0, false) ==
+           L"Balance \u00b7 Left 25%\nLeft 0%    Right 0%");
+    assert(BalanceTip(BalancePosition(.8f, .8f), .8f, .8f, false) ==
+           L"Balance \u00b7 Center\nLeft 80%    Right 80%");
+    // Failed or partial writes must not advertise the requested slider position.
+    assert(BalanceTip(0, .8f, .4f, false) ==
+           L"Balance \u00b7 Left 50%\nLeft 80%    Right 40%");
+    assert(BalanceTip(75, .5f, .5f, false) ==
+           L"Balance \u00b7 Center\nLeft 50%    Right 50%");
+    assert(ChannelPercent(0.376f) == 38 && ChannelPercent(0.374f) == 37);
+    assert(ChannelPercent(-0.01f) == 0 && ChannelPercent(1.01f) == 100);
     assert(argc == 2);
     const auto path = std::filesystem::path(argv[1]) / "bal.txt";
     assert(!std::filesystem::exists(path));

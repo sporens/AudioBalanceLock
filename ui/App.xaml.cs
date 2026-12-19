@@ -20,6 +20,8 @@ public partial class App : Application
     private SettingsWindow? settingsWindow;
     private bool showingBalanceError;
     private bool restartRequested;
+    // Only the dispatcher can assign ownership of the next launch.
+    private bool installingUpdate = false;
 
     [STAThread]
     public static int Start(string[] args)
@@ -30,9 +32,27 @@ public partial class App : Application
         app.Startup += (_, _) => app.ApplyMicRingSetting();
         int result = NativeTray.RunBalanceTray(startup, app.ShowBalance, () => app.Run(),
             app.RequestShutdown, app.ShowRestoreNotice, app.ShowTrayMenu, app.ShowMoveNotice,
-            app.MicrophoneChanged);
+            app.MicrophoneChanged, app.ShowNativeWarning);
         // The tray has finished cleaning up and released the single-instance mutex.
-        return result == 0 && app.restartRequested ? Relaunch() : result;
+        if (result != 0 || !app.restartRequested) return result;
+        int exitCode = Relaunch();
+        app.Shutdown();
+        System.Windows.Threading.Dispatcher.Run();
+        return exitCode;
+    }
+
+    private void ShowNativeWarning(string heading, string message, bool urgent)
+    {
+        // Finish the native command and any Settings refresh before showing UI.
+        // Startup warnings are also queued until WPF starts its dispatcher.
+        if (Dispatcher.HasShutdownStarted) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            // Closing Settings must never dismiss a microphone safety warning.
+            var owner = !urgent && settingsWindow is { IsActive: true } ? settingsWindow : null;
+            AppDialog.Warn(heading, message, owner, urgent);
+        }));
     }
 
     private void MicrophoneChanged()
@@ -66,10 +86,18 @@ public partial class App : Application
 
     internal void ApplyMicRingSetting()
     {
-        if (NativeTray.GetTrayOptions().HasFlag(TrayOptions.MicRing))
-            (micRing ??= new MicRing()).Start();
-        else
+        try
+        {
+            if (NativeTray.GetTrayOptions().HasFlag(TrayOptions.MicRing))
+                (micRing ??= new MicRing()).Start();
+            else
+                micRing?.Stop();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("Could not initialize the optional microphone overlay: {0}", error);
             micRing?.Stop();
+        }
     }
 
     private void RequestShutdown() => Dispatcher.BeginInvoke(new Action(() => Shutdown()));
@@ -87,14 +115,15 @@ public partial class App : Application
                 launch.ArgumentList.Add(entryPath);
             }
 
-            using var process = Process.Start(launch);
+            using var process = Process.Start(launch) ?? throw new InvalidOperationException("Windows did not start the app.");
             return 0;
         }
         catch (Exception error)
         {
             Trace.TraceError("Could not restart Audio Balance Lock: {0}", error);
-            MessageBox.Show($"Could not restart Audio Balance Lock.\n\n{error.Message}",
-                "Audio Balance Lock", MessageBoxButton.OK, MessageBoxImage.Warning);
+            const string heading = "Could not restart Audio Balance Lock";
+            try { new AppDialog(heading, error.Message).ShowDialog(); }
+            catch (Exception dialogError) { AppDialog.EmergencyWarning(heading, error.Message, dialogError); }
             return 1;
         }
     }
@@ -207,8 +236,7 @@ public partial class App : Application
         {
             settingsWindow = null;
             Trace.TraceError("Could not open Settings: {0}", error);
-            MessageBox.Show("Could not open Settings.", "Audio Balance Lock",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.Warn("Could not open Settings", error.GetBaseException().Message);
         }
     }
 
@@ -236,8 +264,7 @@ public partial class App : Application
         {
             aboutWindow = null;
             Trace.TraceError("Could not open the About window: {0}", error);
-            MessageBox.Show("Could not open the About window.", "Audio Balance Lock",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.Warn("Could not open About", error.GetBaseException().Message);
         }
     }
 
@@ -270,32 +297,31 @@ public partial class App : Application
         }
         catch (Exception error)
         {
-            HandleBalanceError(owner, error);
+            HandleBalanceError(error);
         }
     }
 
-    private void HandleBalanceError(nint owner, Exception error)
+    private async void HandleBalanceError(Exception error)
     {
         Trace.TraceError("Could not open the balance window: {0}", error);
         showingBalanceError = true;
         try
         {
             CleanUpBalanceEdit();
-            string details = error.GetBaseException().Message;
-            try
+            var dialog = new AppDialog("Could not open audio balance", error.GetBaseException().Message,
+                installingUpdate ? null : "Restart Audio Balance Lock");
+            restartRequested = await dialog.PresentAsync();
+            // Leave the tray loop to release the instance mutex, keeping WPF
+            // available until we know whether the replacement process started.
+            if (restartRequested)
             {
-                restartRequested = NativeTray.ConfirmAction(owner, "Could not open the balance window.", details,
-                    "Restart Audio Balance Lock", warning: true);
+                micRing?.Stop();
+                System.Windows.Threading.Dispatcher.ExitAllFrames();
             }
-            catch (Exception dialogError)
-            {
-                Trace.TraceError("Could not show the balance error dialog: {0}", dialogError);
-                restartRequested = MessageBox.Show(
-                    $"Could not open the balance window.\n\n{details}\n\nRestart Audio Balance Lock?",
-                    "Audio Balance Lock", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                    MessageBoxResult.No) == MessageBoxResult.Yes;
-            }
-            if (restartRequested) RequestShutdown();
+        }
+        catch (Exception dialogError)
+        {
+            AppDialog.EmergencyWarning("Could not open audio balance", error.GetBaseException().Message, dialogError);
         }
         finally
         {

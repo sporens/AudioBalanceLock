@@ -7,8 +7,8 @@
     <RootNamespace>AudioBalanceLock</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <Page Include="../../ui/BalanceWindow.xaml;../../ui/SpeakerSlider.xaml;../../ui/CenterFillSlider.xaml;../../ui/SettingsWindow.xaml;../../ui/TrayMenuWindow.xaml;../../ui/MicPrompt.xaml" Link="%(Filename)%(Extension)" />
-    <Compile Include="../../ui/BalanceWindow.xaml.cs;../../ui/SpeakerSlider.xaml.cs;../../ui/CenterFillGeometry.cs;../../ui/SettingsWindow.xaml.cs;../../ui/TrayMenuWindow.xaml.cs;../../ui/MicPrompt.xaml.cs;../../ui/LiveRegion.cs;../../ui/OutsideClickMonitor.cs;../../ui/TrayContracts.cs" />
+    <Page Include="../../ui/AppDialog.xaml;../../ui/BalanceWindow.xaml;../../ui/SpeakerSlider.xaml;../../ui/CenterFillSlider.xaml;../../ui/SettingsWindow.xaml;../../ui/TrayMenuWindow.xaml;../../ui/MicPrompt.xaml" Link="%(Filename)%(Extension)" />
+    <Compile Include="../../ui/AppDialog.xaml.cs;../../ui/BalanceWindow.xaml.cs;../../ui/SpeakerSlider.xaml.cs;../../ui/CenterFillGeometry.cs;../../ui/SettingsWindow.xaml.cs;../../ui/TrayMenuWindow.xaml.cs;../../ui/MicPrompt.xaml.cs;../../ui/LiveRegion.cs;../../ui/OutsideClickMonitor.cs;../../ui/TrayContracts.cs" />
     <Compile Include="../../ui/MicButton.cs;../../ui/MicTargets.cs;../../ui/MicRing.cs;../../ui/TrayPlacement.cs;../../ui/TrayPromotion.cs" />
     <Compile Remove="UpdateChecks.cs" />
     <Compile Include="../../ui/AppInfo.cs;../../ui/Updates/GitHubReleases.cs;../../ui/Updates/UpdateInstaller.cs;UpdateChecks.cs"

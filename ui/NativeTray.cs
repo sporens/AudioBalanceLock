@@ -21,10 +21,14 @@ internal static class NativeTray
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void AppCallback();
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void WarningCallback([MarshalAs(UnmanagedType.LPWStr)] string heading,
+        [MarshalAs(UnmanagedType.LPWStr)] string message, bool urgent);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int RunBalanceTray(bool startup, ShowPopupCallback show,
         AppCallback run, AppCallback shutdown, ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
-        ShowMoveNoticeCallback showMoveNotice, AppCallback micChanged);
+        ShowMoveNoticeCallback showMoveNotice, AppCallback micChanged, WarningCallback showWarning);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern TrayOptions GetTrayOptions();
@@ -95,9 +99,6 @@ internal static class NativeTray
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void EndBalanceEdit();
-
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
-    internal static extern bool ConfirmAction(nint owner, string instruction, string details, string action, bool warning);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern bool IsBalanceTrayIconPoint(int x, int y);

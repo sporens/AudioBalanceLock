@@ -19,10 +19,12 @@ internal static class NativeTray
 
     internal static int OverlayState = -1;
     internal static bool Decorated;
+    internal static bool RejectOverlay;
     internal static int MicOverlayState() => OverlayState;
     internal static nint CurrentMicIcon() => LoadIconW(0, 32512);
     internal static bool SetMicDecorated(bool visible)
     {
+        if (visible && RejectOverlay) return false;
         Decorated = visible;
         return true;
     }
