@@ -22,6 +22,7 @@ internal static partial class Program
             {
                 CheckUpdates();
                 MicButtonChecks.Run();
+                CheckMicOverlays();
                 CheckTrayPlacement();
                 CheckTrayPromotion();
                 if (args.Length == 1) Directory.CreateDirectory(args[0]);

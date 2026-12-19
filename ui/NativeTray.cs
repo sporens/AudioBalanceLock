@@ -58,10 +58,10 @@ internal static class NativeTray
     internal static extern nint CurrentMicIcon();
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int ActiveMicMute();
+    internal static extern int MicOverlayState(); // -1 unavailable, bit 0 muted, bit 1 capturing
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void SetMicDecorated(bool decorated);
+    internal static extern bool SetMicDecorated(bool decorated);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void MicRingClick(bool menu, int x, int y);

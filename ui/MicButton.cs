@@ -11,6 +11,10 @@ internal static class MicButton
     internal const string SystemIcon = "SystemTrayIcon";
     private const StringComparison IgnoreCase = StringComparison.OrdinalIgnoreCase;
 
+    internal static bool SharedIndicator(string text) =>
+        text.Contains("location", IgnoreCase) || text.Contains("camera", IgnoreCase) ||
+        text.Contains("screen capture", IgnoreCase);
+
     // An application icon can mention a microphone too. Match Explorer controls only.
     internal static MicTarget Identify(string className, string id, string name, string help, string status)
     {
@@ -20,9 +24,7 @@ internal static class MicButton
             return MicTarget.None;
 
         string details = $"{name} {help} {status}";
-        if (details.Contains("location", IgnoreCase) || details.Contains("camera", IgnoreCase)
-            || details.Contains("screen capture", IgnoreCase))
-            return MicTarget.None;
+        if (SharedIndicator(details)) return MicTarget.None;
 
         if (className == MicrophoneButton || IsCallAction(name) || IsCallAction(help) || IsCallAction(status))
             return MicTarget.Call;
@@ -31,6 +33,7 @@ internal static class MicButton
         if (details.Contains("microphone", IgnoreCase))
             return dedicated || label.Length == 0 || label.StartsWith("Privacy", IgnoreCase)
                 || label.StartsWith("Microphone", IgnoreCase) || label.StartsWith("Apps using your microphone", IgnoreCase)
+                || label.EndsWith(" is using your microphone", IgnoreCase)
                 ? MicTarget.Privacy : MicTarget.None;
         return label.Equals("Privacy", IgnoreCase) && string.IsNullOrWhiteSpace(help)
             && string.IsNullOrWhiteSpace(status) ? MicTarget.Privacy : MicTarget.None;

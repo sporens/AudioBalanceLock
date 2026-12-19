@@ -14,6 +14,21 @@ internal static class NativeTray
     internal static ShortcutResult ShortcutResult;
     private static nint deviceName;
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint LoadIconW(nint module, nint resource);
+
+    internal static int OverlayState = -1;
+    internal static bool Decorated;
+    internal static int MicOverlayState() => OverlayState;
+    internal static nint CurrentMicIcon() => LoadIconW(0, 32512);
+    internal static bool SetMicDecorated(bool visible)
+    {
+        Decorated = visible;
+        return true;
+    }
+    internal static (bool Menu, int X, int Y)? LastMicClick;
+    internal static void MicRingClick(bool menu, int x, int y) => LastMicClick = (menu, x, y);
+
     internal static int GetMicMute() => Muted ? 1 : 0;
     internal static TrayOptions GetTrayOptions() => Options;
     internal static int RegisteredMicTrayId() => 0;

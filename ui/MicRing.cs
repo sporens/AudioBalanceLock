@@ -8,45 +8,78 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using static AudioBalanceLock.MicButton;
 
 namespace AudioBalanceLock;
 
 // Experimental. Explorer's XAML names are private and may change between builds.
-internal sealed class MicRing : Window
+internal sealed class MicRing : DispatcherObject
 {
-    private readonly Image icon = new()
-    {
-        Stretch = Stretch.Uniform,
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center,
-        IsHitTestVisible = false
-    };
-    private int displayedMute = -1;
+    private readonly Overlay primary = new();
+    private Overlay? secondary;
+    private int displayedState = -1;
     private bool enabled;
     private TaskbarWatch? watch;
-    private Rect target;
 
-    internal MicRing()
+    internal MicRing() => primary.Closed += (_, _) => watch?.Stop();
+
+    private sealed class Overlay : Window
     {
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        ShowActivated = false;
-        ShowInTaskbar = false;
-        Topmost = true;
-        Width = Height = SystemParameters.SmallIconWidth;
-        // Fully transparent pixels in a layered window pass clicks through to
-        // Explorer. Keep the entire button, including its corners, hit-testable.
-        Content = new Grid
+        private Rect target = Rect.Empty;
+        private readonly Image icon = new()
         {
-            Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)),
-            Children = { icon }
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
         };
-        MouseLeftButtonUp += (_, _) => ClickRing(false);
-        MouseRightButtonUp += (_, _) => ClickRing(true);
-        Closed += (_, _) => watch?.Stop();
+
+        internal Overlay()
+        {
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            ShowActivated = false;
+            ShowInTaskbar = false;
+            Topmost = true;
+            Width = Height = SystemParameters.SmallIconWidth;
+            // Fully transparent pixels in a layered window pass clicks through to
+            // Explorer. Keep the entire button, including its corners, hit-testable.
+            Content = new Grid
+            {
+                Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)),
+                Children = { icon }
+            };
+            MouseLeftButtonUp += (_, _) => ClickRing(false);
+            MouseRightButtonUp += (_, _) => ClickRing(true);
+        }
+
+        internal BitmapSource Artwork
+        {
+            get => (BitmapSource)icon.Source;
+            set => icon.Source = value;
+        }
+
+        internal bool Place(Rect bounds, int size)
+        {
+            var area = ButtonArea(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom, size);
+            var handle = new WindowInteropHelper(this).EnsureHandle();
+            if (!SetWindowPos(handle, -1, area.X, area.Y, area.Width, area.Height, 0x0010)) return false;
+            var scale = VisualTreeHelper.GetDpi(this);
+            icon.Width = area.Glyph / scale.DpiScaleX;
+            icon.Height = area.Glyph / scale.DpiScaleY;
+            target = bounds;
+            if (!IsVisible) Show();
+            return true;
+        }
+
+        private void ClickRing(bool menu)
+        {
+            if (!IsVisible || target.IsEmpty) return;
+            NativeTray.MicRingClick(menu, (int)target.Right, (int)target.Top);
+        }
     }
 
     internal void Start()
@@ -64,73 +97,68 @@ internal sealed class MicRing : Window
     internal void Refresh()
     {
         if (Dispatcher.HasShutdownStarted) return;
-        int mute = enabled ? NativeTray.ActiveMicMute() : -1;
-        if (mute < 0)
+        int state = enabled ? NativeTray.MicOverlayState() : -1;
+        if (state < 0)
         {
-            watch?.Stop();
-            watch = null;
+            StopWatching();
             RestoreIcon();
             return;
         }
-        UpdateIcon(mute);
+        UpdateIcon(state);
         if (watch == null) watch = new TaskbarWatch(this);
         else watch.Signal();
     }
 
-    private void UpdateIcon(int mute)
+    private void StopWatching()
     {
-        if (displayedMute == mute) return;
-        icon.Source = Imaging.CreateBitmapSourceFromHIcon(NativeTray.CurrentMicIcon(),
-            Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-        displayedMute = mute;
+        watch?.Stop();
+        watch = null;
     }
 
-    private void ClickRing(bool menu)
+    private void UpdateIcon(int state)
     {
-        if (!IsVisible || target.IsEmpty) return;
-        NativeTray.MicRingClick(menu, (int)target.Right, (int)target.Top);
+        if (displayedState == state) return;
+        primary.Artwork = Imaging.CreateBitmapSourceFromHIcon(NativeTray.CurrentMicIcon(),
+            Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+        if (secondary != null) secondary.Artwork = primary.Artwork;
+        displayedState = state;
     }
 
     private void RestoreIcon()
     {
-        if (!IsVisible) return;
-        NativeTray.SetMicDecorated(false);
-        Hide();
-        target = Rect.Empty;
+        if (secondary?.IsVisible == true) secondary.Hide();
+        if (primary.IsVisible)
+        {
+            NativeTray.SetMicDecorated(false);
+            primary.Hide();
+        }
+        // A delayed Windows privacy button has gone away. No idle monitoring.
+        if (NativeTray.MicOverlayState() < 0) StopWatching();
     }
 
-    private void UpdateRing(TaskbarWatch source, Rect bounds)
+    internal void ApplyTargets(MicTargets targets)
     {
-        if (source != watch || Dispatcher.HasShutdownStarted) return;
         try
         {
-            int mute = NativeTray.ActiveMicMute();
-            if (bounds.IsEmpty || mute < 0)
+            var (bounds, extra) = targets.Resolve();
+            int state = NativeTray.MicOverlayState();
+            if (bounds.IsEmpty || state < 0)
             {
                 RestoreIcon();
                 return;
             }
-            UpdateIcon(mute);
+            UpdateIcon(state);
             // Explorer's button includes padding. Match the tray glyph at the taskbar DPI.
             const int smallIconWidth = 49; // SM_CXSMICON
             uint dpi = GetDpiForWindow(FindWindowW("Shell_TrayWnd", null));
-            int size = dpi == 0 ? ((BitmapSource)icon.Source).PixelWidth : GetSystemMetricsForDpi(smallIconWidth, dpi);
-            var area = ButtonArea(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom, size);
-            // Explorer can swap the privacy glyph for a call button in the
-            // same rectangle and raise the taskbar above our previous window.
-            var handle = new WindowInteropHelper(this).EnsureHandle();
-            if (!SetWindowPos(handle, -1, area.X, area.Y, area.Width, area.Height, 0x0010))
-            {
+            int size = dpi == 0 ? primary.Artwork.PixelWidth : GetSystemMetricsForDpi(smallIconWidth, dpi);
+            // Reuse one window when Explorer swaps buttons in the same slot.
+            // Allocate a second only when there are two distinct hit targets.
+            if (extra.IsEmpty && secondary?.IsVisible == true) secondary.Hide();
+            if (!extra.IsEmpty) secondary ??= new Overlay { Artwork = primary.Artwork };
+            if (!primary.Place(bounds, size) || (!extra.IsEmpty && !secondary!.Place(extra, size)) ||
+                !NativeTray.SetMicDecorated(true))
                 RestoreIcon();
-                return;
-            }
-            // UI Automation and SetWindowPos use pixels. WPF sizes the image in DIPs.
-            var scale = VisualTreeHelper.GetDpi(this);
-            icon.Width = area.Glyph / scale.DpiScaleX;
-            icon.Height = area.Glyph / scale.DpiScaleY;
-            target = bounds;
-            if (!IsVisible) Show();
-            NativeTray.SetMicDecorated(true);
         }
         catch (Exception error)
         {
@@ -139,7 +167,7 @@ internal sealed class MicRing : Window
         }
     }
 
-    private static Rect FindMicButton(AutomationElement bar)
+    private static MicTargets FindMicButtons(AutomationElement bar)
     {
         // Get the properties in one UI Automation request instead of crossing
         // the process boundary for each property of every system tray button.
@@ -160,29 +188,16 @@ internal sealed class MicRing : Window
                 new PropertyCondition(AutomationElement.AutomationIdProperty, SystemIcon),
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)));
         }
-        Rect match = Rect.Empty;
+        var targets = new MicTargets();
         Rect taskbar = bar.Current.BoundingRectangle;
-        MicTarget best = MicTarget.None;
-        bool ambiguous = false;
         foreach (AutomationElement button in buttons)
         {
             var info = button.Cached;
-            if (info.IsOffscreen) continue;
-            var kind = Identify(info.ClassName, info.AutomationId, info.Name, info.HelpText, info.ItemStatus);
-            Rect bounds = info.BoundingRectangle;
-            if (kind < best || !Fits(kind, bounds.Width, bounds.Height) || !taskbar.Contains(bounds))
-                continue;
-            if (kind == best)
-            {
-                ambiguous |= bounds != match;
-                continue;
-            }
-            // Prefer a dedicated call control over a generic privacy indicator.
-            best = kind;
-            match = bounds;
-            ambiguous = false;
+            if (info.IsOffscreen || !taskbar.Contains(info.BoundingRectangle)) continue;
+            targets.Add(Identify(info.ClassName, info.AutomationId, info.Name, info.HelpText, info.ItemStatus),
+                info.BoundingRectangle);
         }
-        return ambiguous ? Rect.Empty : match;
+        return targets;
     }
 
     // UI Automation subscriptions must be added and removed on the same MTA
@@ -228,6 +243,7 @@ internal sealed class MicRing : Window
                 if (info.AutomationId == "NotifyItemIcon" ||
                     !info.ClassName.StartsWith("SystemTray.", StringComparison.Ordinal)) return;
                 if (info.ClassName is PrivacyButton or MicrophoneButton ||
+                    (info.AutomationId == SystemIcon && args.NewValue is string label && SharedIndicator(label)) ||
                     Identify(info.ClassName, info.AutomationId, info.Name, info.HelpText, info.ItemStatus) != MicTarget.None ||
                     (args.OldValue is string old && Identify(info.ClassName, info.AutomationId, old, "", "") != MicTarget.None))
                     Signal();
@@ -258,7 +274,7 @@ internal sealed class MicRing : Window
             {
                 while (changed.WaitOne() && !stopped)
                 {
-                    Rect bounds = Rect.Empty;
+                    MicTargets targets = default;
                     try
                     {
                         nint hwnd = FindWindowW("Shell_TrayWnd", null);
@@ -284,7 +300,7 @@ internal sealed class MicRing : Window
                                     AutomationElement.ItemStatusProperty, AutomationElement.IsOffscreenProperty);
                             }
                         }
-                        if (bar != null) bounds = FindMicButton(bar);
+                        if (bar != null) targets = FindMicButtons(bar);
                     }
                     catch (Exception e)
                     {
@@ -292,7 +308,11 @@ internal sealed class MicRing : Window
                         Detach();
                     }
                     if (!stopped && !ring.Dispatcher.HasShutdownStarted)
-                        ring.Dispatcher.BeginInvoke(new Action(() => ring.UpdateRing(this, bounds)));
+                        ring.Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (this == ring.watch && !ring.Dispatcher.HasShutdownStarted)
+                                ring.ApplyTargets(targets);
+                        }));
                 }
             }
             finally

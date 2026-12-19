@@ -774,14 +774,14 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
 }
 
 BALANCE_EXPORT int RegisteredMicTrayId() {
-    return g_microphone.added ? static_cast<int>(g_microphone.data.uID) : 0;
+    return g_microphone.added && !g_micDecorated ? static_cast<int>(g_microphone.data.uID) : 0;
 }
 
 // Called on the tray thread. Never send a shortcut based solely on a stale
 // accessibility snapshot. Check the actual icon, foreground and user input again.
 BALANCE_EXPORT BOOL MicTrayCenter(int* x, int* y) {
     RECT rect{};
-    if (!g_microphone.Bounds(rect) || IsRectEmpty(&rect)) return FALSE;
+    if (!RegisteredMicTrayId() || !g_microphone.Bounds(rect) || IsRectEmpty(&rect)) return FALSE;
     *x = rect.left + (rect.right - rect.left) / 2;
     *y = rect.top + (rect.bottom - rect.top) / 2;
     return TRUE;
@@ -816,7 +816,7 @@ BALANCE_EXPORT BOOL MoveMicRight(HWND bar, int x, int y, DWORD lastInput) {
 }
 
 BALANCE_EXPORT void FocusTrayIcon() {
-    auto& entry = g_microphone.added && (g_menuFromMic || !g_speaker.added) ? g_microphone : g_speaker;
+    auto& entry = RegisteredMicTrayId() && (g_menuFromMic || !g_speaker.added) ? g_microphone : g_speaker;
     if (entry.added) Shell_NotifyIconW(NIM_SETFOCUS, &entry.data);
 }
 
@@ -902,7 +902,12 @@ BALANCE_EXPORT HICON CurrentMicIcon() {
 }
 
 bool ShowMicrophone(bool visible, bool changed = false) {
-    if (!visible || g_micDecorated) return g_microphone.SetVisible(false);
+    if (!visible) return g_microphone.SetVisible(false);
+    // Leave the registration in place while Explorer supplies the hit target.
+    auto& data = g_microphone.data;
+    data.uFlags |= NIF_STATE;
+    data.dwStateMask = NIS_HIDDEN;
+    data.dwState = g_micDecorated ? NIS_HIDDEN : 0;
     if (!changed && g_microphone.added) return true;
     if (!CurrentMicIcon()) return false;
     std::wstring tip = g_capture == Capture::Active ? L"Microphone in use" :
@@ -939,6 +944,27 @@ void RefreshMuteGlow(bool rebuild = false) {
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
 }
 
+// Windows can keep its privacy button after the last capture session ends.
+// Stay on that same button until Explorer removes it. Never start an idle
+// overlay from a generic privacy notification.
+constexpr int OverlayState(TrayIcons icons, Capture capture, int mute, bool decorated) {
+    if (mute < 0) return -1;
+    if (capture == Capture::Active) return 2 | mute;
+    return decorated && capture == Capture::Idle && icons != TrayIcons::Speaker ? mute : -1;
+}
+static_assert(OverlayState(TrayIcons::Both, Capture::Idle, 0, false) == -1);
+static_assert(OverlayState(TrayIcons::Both, Capture::Active, 0, false) == 2);
+static_assert(OverlayState(TrayIcons::Both, Capture::Idle, 0, true) == 0);
+static_assert(OverlayState(TrayIcons::Microphone, Capture::Idle, 1, true) == 1);
+static_assert(OverlayState(TrayIcons::Speaker, Capture::Idle, 0, true) == -1);
+static_assert(OverlayState(TrayIcons::Speaker, Capture::Active, 1, false) == 3);
+static_assert(OverlayState(TrayIcons::Both, Capture::Unknown, 0, true) == -1);
+static_assert(OverlayState(TrayIcons::Both, Capture::Active, -1, true) == -1);
+
+BALANCE_EXPORT int MicOverlayState() {
+    return OverlayState(g_settings.tray.icons, g_capture, g_micState, g_micDecorated);
+}
+
 void UpdateMicState(Capture capture, int state) {
     if (capture == g_capture && state == g_micState) return;
     g_capture = capture;
@@ -946,7 +972,7 @@ void UpdateMicState(Capture capture, int state) {
     RefreshMuteGlow();
     if (g_microphone.data.hIcon) DestroyIcon(g_microphone.data.hIcon);
     g_microphone.data.hIcon = nullptr;
-    if (capture != Capture::Active || state < 0) g_micDecorated = false;
+    if (MicOverlayState() < 0) g_micDecorated = false;
     if (g_settings.tray.icons != TrayIcons::Speaker) ShowMicrophone(true, true);
 }
 
@@ -962,16 +988,11 @@ BALANCE_EXPORT void AcceptMicPrompt(UINT token) {
     AudioMonitor::AcceptPrompt(token);
 }
 
-BALANCE_EXPORT int ActiveMicMute() {
-    return g_capture == Capture::Active ? g_micState : -1;
-}
-
-// Only the app's own icon is removed. Explorer retains its privacy button.
-BALANCE_EXPORT void SetMicDecorated(BOOL decorated) {
-    const bool active = decorated && ActiveMicMute() >= 0;
-    if (active == g_micDecorated) return;
-    g_micDecorated = active;
-    if (g_settings.tray.icons != TrayIcons::Speaker) ShowMicrophone(true);
+BALANCE_EXPORT BOOL SetMicDecorated(BOOL decorated) {
+    if (decorated && MicOverlayState() < 0) return FALSE;
+    if (g_micDecorated == (decorated != FALSE)) return TRUE;
+    g_micDecorated = decorated != FALSE;
+    return g_settings.tray.icons == TrayIcons::Speaker || ShowMicrophone(true, true);
 }
 
 BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y) {
@@ -1098,7 +1119,7 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
 }
 
 BALANCE_EXPORT void MicRingClick(BOOL menu, LONG x, LONG y) {
-    if (ActiveMicMute() < 0) return;
+    if (MicOverlayState() < 0) return;
     if (menu) {
         g_menuFromMic = true;
         g_showTrayPopup(g_microphone.data.hWnd, x, y);
@@ -1109,7 +1130,7 @@ BALANCE_EXPORT void MicRingClick(BOOL menu, LONG x, LONG y) {
 
 void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
     const auto& entry = mic ? g_microphone : g_speaker;
-    if (!entry.added) return;
+    if (!entry.added || (mic && g_micDecorated)) return;
     const bool version4 = entry.version4;
     const UINT event = version4 ? LOWORD(lParam) : static_cast<UINT>(lParam);
     if (version4 && HIWORD(lParam) != entry.data.uID) return;

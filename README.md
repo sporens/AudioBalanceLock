@@ -78,11 +78,15 @@ Right-click a tray icon and choose **Settings… → Microphone**.
 | Show unmute prompts | On | Asks when recording starts on a muted input or an external unmute is reversed. Turning it off also dismisses an open prompt. Mute protection stays active. |
 | Global mute shortcut | Off | Choose **Set…**, select a combination such as **Ctrl+Alt+M**, and choose **Save**. It works while another app has focus. Use **Change… → Turn off** to remove it. |
 | Red glow during muted recording | Off | Show a click-through red glow fading upward from the bottom of each display only while an app is using a monitored input and all monitored inputs are muted. It disappears on unmute or when capture ends. |
-| Red mic overlay (experimental) | Off | Places the clickable red microphone over a matching Windows 11 privacy indicator during capture. |
+| Red mic overlay (experimental) | Off | Places the clickable red microphone over Windows 11 microphone privacy and call buttons during capture. |
 
 **Gaming with the red glow.** Choose windowed or borderless fullscreen for the best chance of seeing the glow. [Exclusive fullscreen](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/) can hide desktop windows, including this glow. The app draws the glow without hooking into the game. A missing glow does not tell you whether the microphone is live.
 
-The experimental red mic overlay uses Explorer’s accessibility information on English Windows taskbars. It temporarily hides the separate microphone icon while it covers a matching indicator. The speaker stays visible if selected. If the match is ambiguous, missing, or shared with camera or location activity, the app keeps its normal tray icons. Windows controls its own privacy indicator, so both icons may appear.
+The experimental overlay recognizes the Windows microphone privacy indicator and call controls such as Teams on English Windows 11 taskbars. For a consistent position, use [Show mic next to system controls](#show-the-microphone-next-to-the-system-controls) once while idle.
+
+When Windows switches between the two controls in one slot, the app reuses one overlay. If Windows displays separate microphone buttons, each gets the same master mute controls. The speaker stays visible if selected. The app leaves ambiguous controls and indicators shared with camera or location activity alone.
+
+The app keeps its own microphone registered but hidden while an overlay is visible. When capture ends, the overlay switches to the idle artwork until the last matching Windows button disappears. The ordinary tray icon then returns. [Windows placement test and limitations](docs/windows-tray-investigation.md)
 
 ### Show the microphone next to the system controls
 
