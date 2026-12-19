@@ -20,7 +20,7 @@ public partial class SettingsWindow : Window
             (AllMicrophones, TrayOptions.AllMicrophones, TrayCommand.ToggleAllMicrophones),
             (AutoMute, TrayOptions.AutoMute, TrayCommand.ToggleAutoMute),
             (UnmutePrompts, TrayOptions.UnmutePrompts, TrayCommand.ToggleUnmutePrompts),
-            (MuteOutline, TrayOptions.MuteOutline, TrayCommand.ToggleMuteOutline),
+            (MuteGlow, TrayOptions.MuteGlow, TrayCommand.ToggleMuteGlow),
             (MicOverlay, TrayOptions.MicRing, TrayCommand.ToggleMicRing),
             (PanWindows, TrayOptions.PanWindows, TrayCommand.ToggleWindowBalance),
             (Notify, TrayOptions.Notify, TrayCommand.ToggleNotifications),
@@ -39,6 +39,7 @@ public partial class SettingsWindow : Window
                 Microphone.IsChecked = microphone && !speaker;
                 Speaker.IsChecked = speaker && !microphone;
                 Both.IsChecked = speaker && microphone;
+                Placement.Visibility = microphone ? Visibility.Visible : Visibility.Collapsed;
                 TrayAction.Text = speaker && microphone ? "Speaker adjusts balance. Microphone toggles mute."
                     : microphone ? "Click the icon to mute or unmute the microphone."
                                  : "Click the icon to adjust audio balance.";
@@ -54,6 +55,7 @@ public partial class SettingsWindow : Window
         void SwitchTrayIcon(object sender, RoutedEventArgs e)
         {
             if (refreshing) return;
+            MoveStatus.Text = "";
             var command = sender == Speaker ? TrayCommand.SelectSpeaker :
                 sender == Microphone ? TrayCommand.SelectMicrophone : TrayCommand.SelectBoth;
             NativeTray.ExecuteTrayCommand(owner, command, 0, 0);
@@ -80,6 +82,21 @@ public partial class SettingsWindow : Window
         Loaded += (_, _) => AllMicrophones.Focus();
         Activated += (_, _) => Refresh();
         Refresh();
+    }
+
+    private async void MoveMicrophone(object sender, RoutedEventArgs e)
+    {
+        MoveMic.IsEnabled = false;
+        MoveStatus.Text = "Moving microphone…";
+        try
+        {
+            MoveStatus.Text = await TrayPlacement.MoveAsync(this);
+            LiveRegion.Announce(MoveStatus);
+        }
+        finally
+        {
+            MoveMic.IsEnabled = true;
+        }
     }
 
     private static readonly Dictionary<uint, string> ModifierNames = new()

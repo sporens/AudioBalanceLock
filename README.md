@@ -77,12 +77,18 @@ Right-click a tray icon and choose **Settings… → Microphone**.
 | Auto-mute on startup and idle | Off | Mutes immediately when enabled, at startup, and when the last recording session across monitored inputs ends. This can interrupt an active call. If no input is available, mute takes effect when an input becomes available. Turning this off leaves the current state unchanged. |
 | Show unmute prompts | On | Asks when recording starts on a muted input or an external unmute is reversed. Turning it off also dismisses an open prompt. Mute protection stays active. |
 | Global mute shortcut | Off | Choose **Set…**, select a combination such as **Ctrl+Alt+M**, and choose **Save**. It works while another app has focus. Use **Change… → Turn off** to remove it. |
-| Red outline during muted recording | Off | Draw a thin, click-through red border on each display only while an app is using a monitored input and all monitored inputs are muted. It disappears on unmute or when capture ends. |
+| Red glow during muted recording | Off | Show a click-through red glow fading upward from the bottom of each display only while an app is using a monitored input and all monitored inputs are muted. It disappears on unmute or when capture ends. |
 | Red mic overlay (experimental) | Off | Places the clickable red microphone over a matching Windows 11 privacy indicator during capture. |
 
-**Gaming with the red outline.** Choose windowed or borderless fullscreen for the best chance of seeing the outline. [Exclusive fullscreen](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/) can hide desktop windows, including this border. The app draws the outline without hooking into the game. A missing border does not tell you whether the microphone is live.
+**Gaming with the red glow.** Choose windowed or borderless fullscreen for the best chance of seeing the glow. [Exclusive fullscreen](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/) can hide desktop windows, including this glow. The app draws the glow without hooking into the game. A missing glow does not tell you whether the microphone is live.
 
 The experimental red mic overlay uses Explorer’s accessibility information on English Windows taskbars. It temporarily hides the separate microphone icon while it covers a matching indicator. The speaker stays visible if selected. If the match is ambiguous, missing, or shared with camera or location activity, the app keeps its normal tray icons. Windows controls its own privacy indicator, so both icons may appear.
+
+### Move the microphone next to the system controls
+
+On Windows 11, choose **Settings → Application → Tray icons → Microphone** or **Both**, then **Move mic next to system controls**. Make sure the app microphone is visible on the main taskbar first. If necessary, drag it out of the hidden icons menu and end any recording that activates the red overlay.
+
+This experimental action briefly focuses the taskbar and uses **Alt+Shift+Right** to move the microphone to the rightmost app position, beside the system controls. Leave the keyboard and mouse idle until it finishes. Explorer controls the final spacing and order. You can drag the icon elsewhere afterward. The app never runs this action in the background.
 
 ## Tray and keyboard controls
 

@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     assert(!std::filesystem::exists(path));
     auto settings = LoadSettings(path);
     assert(settings.tray.icons == TrayIcons::Both && settings.tray.unmutePrompts);
-    assert(!settings.tray.muteOutline);
+    assert(!settings.tray.muteGlow);
     assert(settings.tray.allMicrophones && LoadSettings(path).tray.allMicrophones);
     assert(!settings.tray.autoMute && !settings.tray.muteKey);
 
@@ -76,11 +76,11 @@ int main(int argc, char** argv) {
 
     assert(!settings.tray.allMicrophones);
     settings.tray.allMicrophones = true;
-    settings.tray.muteOutline = true;
+    settings.tray.muteGlow = true;
     settings.windowPanStrength = 40;
     assert(SaveSettings(path, settings));
     settings = LoadSettings(path);
-    assert(settings.tray.muteOutline && settings.tray.allMicrophones && settings.windowPanStrength == 40 && settings.output.fade == 20);
+    assert(settings.tray.muteGlow && settings.tray.allMicrophones && settings.windowPanStrength == 40 && settings.output.fade == 20);
     assert(!settings.tray.unmutePrompts && settings.tray.muteKey == 'M');
 
     // A sharing violation must leave the previous file intact.

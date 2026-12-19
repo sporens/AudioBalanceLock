@@ -42,7 +42,7 @@ From the repository root on x64 Windows, run the same checks as the x64 GitHub A
 .\tests\run.ps1 -ToolchainDirectory $toolchain
 ```
 
-- The native microphone tests use simulated inputs to check mixed mute states, hot-plugging, reconnects, external unmute attempts, failed writes and unknown status. The builds also check the outline visibility rules.
+- The native microphone tests use simulated inputs to check mixed mute states, hot-plugging, reconnects, external unmute attempts, failed writes and unknown status. The builds also check the glow visibility and gradient.
 - The native settings test uses a temporary directory. It exercises legacy files, missing and malformed options, round trips, and a failed save while the file is locked.
 - The WPF test project links the application views and substitutes sample devices and preferences. It opens the views off-screen in light and dark mode. It checks tray commands, setting changes, shortcut conflicts, stereo and rear controls, and the two prompt messages.
 - Offline updater checks cover version and edition matching, SHA-256 comparison, Windows file sharing during launch verification, and replacement after a temporary lock. They do not install a release or contact GitHub.
@@ -71,7 +71,7 @@ The renderer saves the WPF client area at twice its logical size. Sample data ke
 - Use a fresh folder to check **Mute all microphones** starts enabled. Upgrade a previous configuration and confirm the switch stays off. Toggle and restart in both modes.
 - With all inputs selected, mute one input before launching. Mute the group, connect a live headset and reconnect it. Confirm all inputs are muted in Windows. Unmute and verify the independently muted input stays muted. Try an external unmute while locked.
 - Record from two devices at once. With auto-mute enabled, stopping only one session should leave the other live. Stop the second to engage mute.
-- Enable **Red outline during muted recording**. Verify every display has a click-through border during active muted capture. Check that idle, unmute, unknown status and disabling the setting each remove the outline. Change the monitor layout during capture.
+- Enable **Red glow during muted recording**. Verify every display has a click-through red glow along the bottom during active muted capture. Check that the glow fades upwards and the top and sides have no border. Check that idle, unmute, unknown status and disabling the setting each remove the glow. Change the monitor layout during capture.
 - Turn off **Mute all microphones** before testing default device changes.
 - Start with auto-mute off and check both initial mute states. Switch between two default inputs in each state. Verify the new endpoint inherits the state. Verify a delayed unmute request for a previous input cannot unmute a newly connected device.
 - Mute the default recording device in Windows. Try to unmute externally and check that the app reapplies mute. Repeated attempts should not flood the desktop. Check the actual device state in Windows, including when a physical switch is engaged.
@@ -88,6 +88,7 @@ On Windows, play stereo audio in an app with a visible window and enable **Balan
 Verify these behaviors on Windows for changes to the tray or balance controls.
 
 - **Settings.** Switch between Speaker, Microphone, and Both. Confirm the selected icons appear, including after restarting Explorer. Confirm the left click opens balance controls for Speaker and toggles mute for Microphone. Check the selection after restarting. Toggle notifications with Space, close with Escape, and reopen to verify the saved setting. Restore the original setting.
+- **Microphone placement.** On Windows 11, put two app icons between the microphone and system controls. Choose **Move mic next to system controls** and verify the other icons keep their relative order. Repeat when already in position, with the mic in overflow, and while the red overlay is active. Switch apps mid-move and verify movement stops. Drag the mic back and check that the app leaves it there.
 - **Global shortcut.** Set a free shortcut, restart, and test with another window focused. Holding the key should toggle mute once. Try a shortcut reserved by another app and check the old binding still works. Turn it off and confirm the combination is free.
 - **Keyboard.** Open the balance panel and commands from the notification area without a mouse. Reach every enabled control with Tab, activate commands with Enter or Space, and dismiss a popup with Escape. Applying or canceling a balance edit should return focus to the tray icon when it is visible.
 - **Screen readers.** With Narrator, verify that controls expose their purpose, sliders expose their values and direction, and tray settings announce their on or off state. Tray commands should expose the UI Automation Invoke pattern.

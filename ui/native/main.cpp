@@ -19,7 +19,7 @@
 #include "../../app-resource.h"
 #include "com_ptr.h"
 #include "settings.h"
-#include "mute_outline.h"
+#include "mute_glow.h"
 #include "window_balance.h"
 
 #ifdef _MSC_VER
@@ -607,7 +607,7 @@ enum class TrayCommand : UINT {
     SelectBoth = 13,
     ToggleUnmutePrompts = 14,
     ToggleAllMicrophones = 15,
-    ToggleMuteOutline = 16,
+    ToggleMuteGlow = 16,
 };
 
 constexpr UINT kMicrophoneIconOption = 1;
@@ -619,9 +619,9 @@ constexpr UINT kAutoMuteOption = 32;
 constexpr UINT kSpeakerIconOption = 64;
 constexpr UINT kUnmutePromptsOption = 128;
 constexpr UINT kAllMicrophonesOption = 256;
-constexpr UINT kMuteOutlineOption = 512;
-static_assert(kMuteOutlineOption == 512);
-static_assert(static_cast<unsigned>(TrayCommand::ToggleMuteOutline) == 16);
+constexpr UINT kMuteGlowOption = 512;
+static_assert(kMuteGlowOption == 512);
+static_assert(static_cast<unsigned>(TrayCommand::ToggleMuteGlow) == 16);
 static_assert(kAllMicrophonesOption == 256);
 static_assert(static_cast<unsigned>(TrayCommand::ToggleAllMicrophones) == 15);
 
@@ -773,6 +773,44 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
     }
 }
 
+// Called on the tray thread. Never send a shortcut based solely on a stale
+// accessibility snapshot. Check the actual icon, foreground and user input again.
+BALANCE_EXPORT BOOL MicTrayCenter(int* x, int* y) {
+    RECT rect{};
+    if (!g_microphone.Bounds(rect) || IsRectEmpty(&rect)) return FALSE;
+    *x = rect.left + (rect.right - rect.left) / 2;
+    *y = rect.top + (rect.bottom - rect.top) / 2;
+    return TRUE;
+}
+
+BALANCE_EXPORT BOOL MoveMicRight(HWND bar, int x, int y, DWORD lastInput) {
+    int currentX, currentY;
+    LASTINPUTINFO info{sizeof(info), 0};
+    if (!MicTrayCenter(&currentX, &currentY) || currentX != x || currentY != y ||
+        !bar || bar != FindWindowW(L"Shell_TrayWnd", nullptr) ||
+        (GetWindowLongW(bar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL)) return FALSE;
+    for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_CONTROL, VK_SHIFT, VK_MENU,
+                    VK_LWIN, VK_RWIN, VK_RIGHT})
+        if (GetAsyncKeyState(key) & 0x8000) return FALSE;
+
+    INPUT keys[6]{};
+    const WORD codes[] = {VK_LMENU, VK_LSHIFT, VK_RIGHT, VK_RIGHT, VK_LSHIFT, VK_LMENU};
+    for (int i = 0; i < 6; ++i) {
+        keys[i].type = INPUT_KEYBOARD;
+        keys[i].ki.wVk = codes[i];
+        keys[i].ki.dwFlags = (i >= 3 ? KEYEVENTF_KEYUP : 0) |
+                             (codes[i] == VK_RIGHT ? KEYEVENTF_EXTENDEDKEY : 0);
+    }
+    if (GetForegroundWindow() != bar || !GetLastInputInfo(&info) || info.dwTime != lastInput)
+        return FALSE;
+    const UINT sent = SendInput(6, keys, sizeof(INPUT));
+    if (sent && sent < 6) {
+        const UINT start = sent < 3 ? 6 - sent : sent;
+        SendInput(6 - start, keys + start, sizeof(INPUT));
+    }
+    return sent == 6;
+}
+
 BALANCE_EXPORT void FocusTrayIcon() {
     auto& entry = g_microphone.added && (g_menuFromMic || !g_speaker.added) ? g_microphone : g_speaker;
     if (entry.added) Shell_NotifyIconW(NIM_SETFOCUS, &entry.data);
@@ -795,7 +833,7 @@ BALANCE_EXPORT UINT GetTrayOptions() {
     const auto& tray = g_settings.tray;
     return (tray.icons != TrayIcons::Speaker ? kMicrophoneIconOption : 0u)
         | (tray.icons != TrayIcons::Microphone ? kSpeakerIconOption : 0u)
-        | (tray.muteOutline ? kMuteOutlineOption : 0u)
+        | (tray.muteGlow ? kMuteGlowOption : 0u)
         | (tray.allMicrophones ? kAllMicrophonesOption : 0u)
         | (tray.unmutePrompts ? kUnmutePromptsOption : 0u)
         | (tray.notifyOnRestore ? kNotifyOption : 0u)
@@ -879,21 +917,21 @@ bool ApplyTrayIcons(TrayIcons icons) {
     return ShowMicrophone(true) && speaker;
 }
 
-constexpr bool ShowMuteOutline(bool enabled, Capture capture, int mute) {
+constexpr bool ShowMuteGlow(bool enabled, Capture capture, int mute) {
     return enabled && capture == Capture::Active && mute == 1;
 }
 
-static_assert(ShowMuteOutline(true, Capture::Active, 1));
-static_assert(!ShowMuteOutline(true, Capture::Idle, 1));
-static_assert(!ShowMuteOutline(true, Capture::Unknown, 1));
-static_assert(!ShowMuteOutline(true, Capture::Active, 0));
-static_assert(!ShowMuteOutline(true, Capture::Active, -1));
-static_assert(!ShowMuteOutline(false, Capture::Active, 1));
+static_assert(ShowMuteGlow(true, Capture::Active, 1));
+static_assert(!ShowMuteGlow(true, Capture::Idle, 1));
+static_assert(!ShowMuteGlow(true, Capture::Unknown, 1));
+static_assert(!ShowMuteGlow(true, Capture::Active, 0));
+static_assert(!ShowMuteGlow(true, Capture::Active, -1));
+static_assert(!ShowMuteGlow(false, Capture::Active, 1));
 
-void RefreshMuteOutline(bool rebuild = false) {
-    const bool visible = ShowMuteOutline(g_settings.tray.muteOutline, g_capture, g_micState);
-    if (!MuteOutline::Update(g_nativeModule, visible, rebuild))
-        MessageBoxW(g_microphone.data.hWnd, L"Windows could not display the mute outline.",
+void RefreshMuteGlow(bool rebuild = false) {
+    const bool visible = ShowMuteGlow(g_settings.tray.muteGlow, g_capture, g_micState);
+    if (!MuteGlow::Update(g_nativeModule, visible, rebuild))
+        MessageBoxW(g_microphone.data.hWnd, L"Windows could not display the mute glow.",
                     L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
 }
 
@@ -901,7 +939,7 @@ void UpdateMicState(Capture capture, int state) {
     if (capture == g_capture && state == g_micState) return;
     g_capture = capture;
     g_micState = state;
-    RefreshMuteOutline();
+    RefreshMuteGlow();
     if (g_microphone.data.hIcon) DestroyIcon(g_microphone.data.hIcon);
     g_microphone.data.hIcon = nullptr;
     if (capture != Capture::Active || state < 0) g_micDecorated = false;
@@ -1008,11 +1046,11 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         }
         break;
     }
-    case TrayCommand::ToggleMuteOutline: {
+    case TrayCommand::ToggleMuteGlow: {
         auto preferences = g_settings.tray;
-        preferences.muteOutline = !preferences.muteOutline;
-        if (SaveTrayPreferences(preferences)) RefreshMuteOutline();
-        else MessageBoxW(hwnd, L"Could not save the mute outline setting. Check write access to the app folder.",
+        preferences.muteGlow = !preferences.muteGlow;
+        if (SaveTrayPreferences(preferences)) RefreshMuteGlow();
+        else MessageBoxW(hwnd, L"Could not save the mute glow setting. Check write access to the app folder.",
                          L"Audio Balance Lock", MB_OK | MB_ICONWARNING);
         break;
     }
@@ -1161,7 +1199,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
         AudioMonitor::Reconnect();
     if (msg == WM_DISPLAYCHANGE) {
-        RefreshMuteOutline(true);
+        RefreshMuteGlow(true);
         if (g_settings.tray.micRing) g_micChanged();
     }
     if (g_taskbarCreated && msg == g_taskbarCreated) {
@@ -1265,8 +1303,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     runApp();
     if (g_muteHotkeyId) UnregisterHotKey(hwnd, g_muteHotkeyId);
     AudioMonitor::Stop();
-    MuteOutline::Hide();
-    UnregisterClassW(MuteOutline::ClassName, g_nativeModule);
+    MuteGlow::Hide();
+    UnregisterClassW(MuteGlow::ClassName, g_nativeModule);
     EndBalanceEdit();
     g_speaker.SetVisible(false);
     g_microphone.SetVisible(false);

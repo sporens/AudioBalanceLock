@@ -24,8 +24,9 @@ void ReadOption(const std::wstring& line, Settings& settings) {
     if (value >> extra) return;
     if (name == L"windowPanStrength" && first >= 0 && first <= 100)
         settings.windowPanStrength = first;
+    // Keep the original key for existing installations.
     else if (name == L"muteOutline" && (first == 0 || first == 1))
-        settings.tray.muteOutline = first != 0;
+        settings.tray.muteGlow = first != 0;
     else if (name == L"allMicrophones" && (first == 0 || first == 1))
         settings.tray.allMicrophones = first != 0;
     else if (name == L"unmutePrompts" && (first == 0 || first == 1))
@@ -103,7 +104,7 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
                          static_cast<int>(tray.icons), tray.notifyOnRestore ? 1 : 0, output.rearBalance,
                          output.fade, tray.panWindows ? 1 : 0, tray.micRing ? 1 : 0,
                          tray.autoMute ? 1 : 0, settings.windowPanStrength, tray.unmutePrompts ? 1 : 0,
-                         tray.muteModifiers, tray.muteKey, tray.allMicrophones ? 1 : 0, tray.muteOutline ? 1 : 0) >= 0
+                         tray.muteModifiers, tray.muteKey, tray.allMicrophones ? 1 : 0, tray.muteGlow ? 1 : 0) >= 0
             && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;
     }

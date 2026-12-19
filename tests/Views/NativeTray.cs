@@ -16,12 +16,14 @@ internal static class NativeTray
 
     internal static int GetMicMute() => Muted ? 1 : 0;
     internal static TrayOptions GetTrayOptions() => Options;
+    internal static bool MicTrayCenter(out int x, out int y) { x = y = 0; return false; }
+    internal static bool MoveMicRight(nint bar, int x, int y, uint lastInput) => throw new InvalidOperationException();
     internal static void FocusTrayIcon() { }
     internal static void ExecuteTrayCommand(nint owner, TrayCommand command, int x, int y)
     {
         if (command == TrayCommand.ToggleUnmutePrompts) Options ^= TrayOptions.UnmutePrompts;
         else if (command == TrayCommand.ToggleAllMicrophones) Options ^= TrayOptions.AllMicrophones;
-        else if (command == TrayCommand.ToggleMuteOutline) Options ^= TrayOptions.MuteOutline;
+        else if (command == TrayCommand.ToggleMuteGlow) Options ^= TrayOptions.MuteGlow;
         else throw new InvalidOperationException($"Unexpected command {command}");
     }
 

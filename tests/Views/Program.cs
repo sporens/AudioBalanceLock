@@ -22,6 +22,7 @@ internal static partial class Program
             {
                 CheckUpdates();
                 MicButtonChecks.Run();
+                CheckTrayPlacement();
                 if (args.Length == 1) Directory.CreateDirectory(args[0]);
                 foreach (bool dark in new[] { false, true })
                 {
@@ -62,6 +63,20 @@ internal static partial class Program
         return app.Run();
     }
 
+    private static void CheckTrayPlacement()
+    {
+        Rect bar = new(0, 100, 800, 48);
+        Rect[] icons = [new(520, 100, 30, 48), new(460, 100, 30, 48),
+                        new(490, 100, 30, 48), new(550, 50, 30, 48)];
+        if (TrayPlacement.Plan(bar, icons, 475, 124) != (1, 2, icons[2]))
+            throw new Exception("Move should target the closest visible icon to the right.");
+        if (TrayPlacement.Plan(bar, icons, 535, 124).Remaining != 0)
+            throw new Exception("The rightmost icon should stay in place.");
+        if (TrayPlacement.Plan(bar, icons, 565, 74).Index >= 0 ||
+            TrayPlacement.Plan(bar, [icons[1], icons[1]], 475, 124).Index >= 0)
+            throw new Exception("Hidden or ambiguous icons must not receive keyboard input.");
+    }
+
     private static void CheckSettings(SettingsWindow settings)
     {
         if (settings.Both.IsChecked != true || settings.UnmutePrompts.IsChecked != true)
@@ -70,10 +85,13 @@ internal static partial class Program
         settings.AllMicrophones.IsChecked = false;
         if (NativeTray.Options.HasFlag(TrayOptions.AllMicrophones)) throw new Exception("Scope was not saved.");
         settings.AllMicrophones.IsChecked = true;
-        if (settings.MuteOutline.IsChecked != false) throw new Exception("Outline should start disabled.");
-        settings.MuteOutline.IsChecked = true;
-        if (!NativeTray.Options.HasFlag(TrayOptions.MuteOutline)) throw new Exception("Outline was not saved.");
-        settings.MuteOutline.IsChecked = false;
+        settings.MoveMic.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!settings.MoveMic.IsEnabled || !settings.MoveStatus.Text.Contains("main taskbar"))
+            throw new Exception("Missing icon should give placement guidance.");
+        if (settings.MuteGlow.IsChecked != false) throw new Exception("Glow should start disabled.");
+        settings.MuteGlow.IsChecked = true;
+        if (!NativeTray.Options.HasFlag(TrayOptions.MuteGlow)) throw new Exception("Glow was not saved.");
+        settings.MuteGlow.IsChecked = false;
         settings.UnmutePrompts.IsChecked = false;
         if (NativeTray.Options.HasFlag(TrayOptions.UnmutePrompts)) throw new Exception("Toggle was not saved.");
         settings.UnmutePrompts.IsChecked = true;

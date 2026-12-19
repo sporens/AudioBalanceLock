@@ -22,7 +22,7 @@ struct TrayPreferences {
     bool notifyOnRestore = true;
     bool panWindows = false;
     bool micRing = false;
-    bool muteOutline = false;
+    bool muteGlow = false;
     bool allMicrophones = false;
     bool autoMute = false;
     bool unmutePrompts = true;

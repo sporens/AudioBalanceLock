@@ -44,6 +44,12 @@ internal static class NativeTray
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void AcceptMicPrompt(uint token);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern bool MicTrayCenter(out int x, out int y);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern bool MoveMicRight(nint bar, int x, int y, uint lastInput);
+
     // Borrowed on the tray thread. The native tray owns the icon.
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint CurrentMicIcon();
