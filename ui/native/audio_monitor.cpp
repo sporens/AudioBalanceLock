@@ -190,14 +190,19 @@ static_assert([] {
 constexpr UINT UnmuteAttempt = 0x80000000u;
 constexpr ULONGLONG RetryQuietMs = 15000;
 
-constexpr bool AskAfterAttempt(ULONGLONG now, ULONGLONG last, int mute, bool idleMute) {
-    return mute == 1 && !idleMute && (!last || now - last >= RetryQuietMs);
+constexpr bool AskAfterAttempt(ULONGLONG now, ULONGLONG last, int mute, Capture before, Capture after) {
+    // A simultaneous external unmute must not replace the dialog we just
+    // dismissed when the last active recording ended, even with auto-mute off.
+    if (before == Capture::Active && after != Capture::Active) return false;
+    return mute == 1 && (!last || now - last >= RetryQuietMs);
 }
 
-static_assert(AskAfterAttempt(500, 0, 1, false));
-static_assert(!AskAfterAttempt(510, 500, 1, false));
-static_assert(!AskAfterAttempt(20000, 500, 0, false));
-static_assert(AskAfterAttempt(20000, 500, 1, false));
+static_assert(AskAfterAttempt(500, 0, 1, Capture::Idle, Capture::Idle));
+static_assert(!AskAfterAttempt(510, 500, 1, Capture::Active, Capture::Active));
+static_assert(!AskAfterAttempt(20000, 500, 0, Capture::Active, Capture::Active));
+static_assert(AskAfterAttempt(20000, 500, 1, Capture::Active, Capture::Active));
+static_assert(!AskAfterAttempt(500, 0, 1, Capture::Active, Capture::Idle));
+static_assert(!AskAfterAttempt(500, 0, 1, Capture::Active, Capture::Unknown));
 
 constexpr bool ShouldAsk(Capture previous, Capture current, int mute) {
     return previous == Capture::Idle && current == Capture::Active && mute == 1;
@@ -451,6 +456,8 @@ bool Watch(HWND window, Listener& events) {
     DWORD wake = DevicesChanged;
     while (wake != StopWorker && wake != WAIT_FAILED) {
         const UINT oldPrompt = pendingPrompt.load();
+        // Rebinding can reset previousCapture before the new inputs are read.
+        const Capture lastCapture = previousCapture;
         if (wake == DevicesChanged || wake == MicLost) {
             pendingPrompt = 0;
             binding = binding == NoCommand - 1 ? 1 : binding + 1;
@@ -529,7 +536,7 @@ bool Watch(HWND window, Listener& events) {
             bool askAttempt = false;
             if (attempt && master.target == 1 && promptsEnabled) {
                 const auto now = GetTickCount64();
-                askAttempt = AskAfterAttempt(now, lastAttempt, mute, idleMute);
+                askAttempt = AskAfterAttempt(now, lastAttempt, mute, lastCapture, capture);
                 lastAttempt = now;
             }
             if (promptsEnabled && master.target == 1 && (askAttempt || ShouldAsk(previousCapture, capture, mute))) {

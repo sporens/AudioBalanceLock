@@ -40,21 +40,28 @@ public partial class App : Application
         if (Dispatcher.HasShutdownStarted) return;
         try
         {
-            micRing?.Refresh();
             uint token = NativeTray.PendingMicPrompt();
-            if (token == lastPrompt) return;
-            lastPrompt = token;
-            micPrompt?.Close();
-            if (token == 0) return;
-            var prompt = new MicPrompt(token, () => NativeTray.AcceptMicPrompt(token));
-            prompt.Closed += (_, _) => micPrompt = null;
-            micPrompt = prompt;
-            prompt.Show();
+            // Dismiss stale consent even if refreshing Explorer's overlay fails.
+            if (token != lastPrompt)
+            {
+                lastPrompt = token;
+                micPrompt?.Close();
+                if (token != 0) ShowMicPrompt(token);
+            }
+            micRing?.Refresh();
         }
         catch (Exception error)
         {
             Trace.TraceError("Could not update the microphone UI: {0}", error);
         }
+    }
+
+    private void ShowMicPrompt(uint token)
+    {
+        var prompt = new MicPrompt(token, () => NativeTray.AcceptMicPrompt(token));
+        prompt.Closed += (_, _) => micPrompt = null;
+        micPrompt = prompt;
+        prompt.Show();
     }
 
     internal void ApplyMicRingSetting()
