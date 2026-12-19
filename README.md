@@ -88,11 +88,13 @@ When Windows switches between the two controls in one slot, the app reuses one o
 
 The app keeps its own microphone registered but hidden while an overlay is visible. When capture ends, the overlay switches to the idle artwork until the last matching Windows button disappears. The ordinary tray icon then returns. [Windows placement test and limitations](docs/windows-tray-investigation.md)
 
-### Show the microphone next to the system controls
+### Tray icon placement
 
-On Windows 11, the first time the microphone icon appears, Audio Balance Lock asks Explorer to show it next to the system controls. To try placement again, go to **Settings → Application → Tray icons**, select **Balance**, then select **Microphone** or **Both**. Switching directly between **Microphone** and **Both** keeps your position. You can drag the icon elsewhere or hide it afterward. Restarting the app keeps your choice.
+On Windows 11, the app asks Explorer to show each icon when you first enable it. With **Both** selected, the order from left to right is **Balance → Microphone → Windows system controls**. Upgrading from a version that only placed the microphone triggers one placement attempt for Balance if enabled.
 
-Placement uses Explorer’s undocumented `IsPromoted` preference for the matching microphone entry. When a move is needed, the app briefly focuses the taskbar and uses **Alt+Shift+Right**. Keep the mouse and keyboard idle for a moment. If focus changes or Windows prevents placement, you can drag the icon manually.
+To retry, open **Settings → Application → Tray icons**, select a single icon, then select **Both**. Keep the mouse and keyboard idle for a moment. You can drag either icon afterward. Restarting the app preserves your manual placement.
+
+Placement uses Explorer’s undocumented `IsPromoted` preference for each matching entry. When a move is needed, the app briefly focuses the taskbar and uses **Alt+Shift+Right**. If focus changes or Windows prevents placement, you can drag the icons manually.
 
 ## Tray and keyboard controls
 

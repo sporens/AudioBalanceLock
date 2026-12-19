@@ -162,6 +162,10 @@ internal static partial class Program
                 throw new Exception("Only the microphone should be promoted, once.");
             mic.SetValue("IsPromoted", 0);
             if (!TrayPromotion.Promote(readOnly, 2, exe)) throw new Exception("Hidden mic was skipped.");
+            if (!TrayPromotion.Promote(readOnly, 1, exe) || speaker.GetValue("IsPromoted") is not 1 ||
+                mic.GetValue("IsPromoted") is not 1 || other.GetValue("IsPromoted") != null ||
+                TrayPromotion.Promote(readOnly, 1, exe))
+                throw new Exception("Balance should be promoted independently, once.");
             mic.SetValue("IsPromoted", 0);
             using var duplicate = Add("4", exe, 2);
             if (TrayPromotion.Promote(readOnly, 2, exe) || mic.GetValue("IsPromoted") is not 0 ||
@@ -183,6 +187,13 @@ internal static partial class Program
             throw new Exception("Move should target the closest visible icon to the right.");
         if (TrayPlacement.Plan(bar, icons, 535, 124).Remaining != 0)
             throw new Exception("The rightmost icon should stay in place.");
+        var mic = new Point(535, 124);
+        if (TrayPlacement.Plan(bar, icons, 475, 124, mic) != (1, 1, icons[2]) ||
+            TrayPlacement.Plan(bar, icons, 505, 124, mic) != (2, 0, Rect.Empty))
+            throw new Exception("Balance should stop immediately to the left of Microphone.");
+        if (TrayPlacement.Plan(bar, icons, 475, 124, new Point(505, 124)).Index >= 0 ||
+            TrayPlacement.Plan(bar, icons, 475, 124, new Point(565, 124)).Index >= 0)
+            throw new Exception("Do not move Balance when the reserved microphone slot is invalid.");
         if (TrayPlacement.Plan(bar, icons, 565, 74).Index >= 0 ||
             TrayPlacement.Plan(bar, [icons[1], icons[1]], 475, 124).Index >= 0)
             throw new Exception("Hidden or ambiguous icons must not receive keyboard input.");

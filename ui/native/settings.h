@@ -23,6 +23,7 @@ struct TrayPreferences {
     bool panWindows = false;
     bool micRing = false;
     bool micPlacementAttempted = false;
+    bool balancePlacementAttempted = false;
     bool muteGlow = false;
     bool allMicrophones = false;
     bool autoMute = false;

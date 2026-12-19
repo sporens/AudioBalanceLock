@@ -36,7 +36,7 @@ int g_lockedRearChannel = -1;
 IAudioEndpointVolume* g_endpointVolume = nullptr;
 IMMDevice* g_currentDevice = nullptr;
 ComPtr<IMMDeviceEnumerator> g_deviceEnumerator;
-constexpr UINT kPlaceMic = WM_APP + 11;
+constexpr UINT kPlaceIcons = WM_APP + 11;
 constexpr UINT kMicMessage = WM_APP + 4;
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRestoreMessage = WM_APP + 2;
@@ -111,7 +111,7 @@ ShowPopupCallback g_showTrayPopup = nullptr;
 ShowNoticeCallback g_showRestoreNotice = nullptr;
 WindowBalance::MoveNotice g_showMoveNotice = nullptr;
 AppCallback g_micChanged = nullptr;
-AppCallback g_placeMic = nullptr;
+AppCallback g_placeIcons = nullptr;
 AppCallback g_shutdownApp = nullptr;
 HINSTANCE g_nativeModule = nullptr;
 
@@ -863,24 +863,25 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
     }
 }
 
-BALANCE_EXPORT int RegisteredMicTrayId() {
+int RegisteredMicTrayId() {
     return g_microphone.added && !g_micDecorated ? static_cast<int>(g_microphone.data.uID) : 0;
 }
 
 // Called on the tray thread. Never send a shortcut based solely on a stale
 // accessibility snapshot. Check the actual icon, foreground and user input again.
-BALANCE_EXPORT BOOL MicTrayCenter(int* x, int* y) {
+BALANCE_EXPORT BOOL TrayIconCenter(int uid, int* x, int* y) {
+    const auto* entry = uid == 1 ? &g_speaker : uid == 2 && RegisteredMicTrayId() ? &g_microphone : nullptr;
     RECT rect{};
-    if (!RegisteredMicTrayId() || !g_microphone.Bounds(rect) || IsRectEmpty(&rect)) return FALSE;
+    if (!entry || !entry->Bounds(rect) || IsRectEmpty(&rect)) return FALSE;
     *x = rect.left + (rect.right - rect.left) / 2;
     *y = rect.top + (rect.bottom - rect.top) / 2;
     return TRUE;
 }
 
-BALANCE_EXPORT BOOL MoveMicRight(HWND bar, int x, int y, DWORD lastInput) {
+BALANCE_EXPORT BOOL MoveTrayIconRight(int uid, HWND bar, int x, int y, DWORD lastInput) {
     int currentX, currentY;
     LASTINPUTINFO info{sizeof(info), 0};
-    if (!MicTrayCenter(&currentX, &currentY) || currentX != x || currentY != y ||
+    if (!TrayIconCenter(uid, &currentX, &currentY) || currentX != x || currentY != y ||
         !bar || bar != FindWindowW(L"Shell_TrayWnd", nullptr) ||
         (GetWindowLongW(bar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL)) return FALSE;
     for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_CONTROL, VK_SHIFT, VK_MENU,
@@ -1006,8 +1007,9 @@ bool ShowMicrophone(bool visible, bool changed = false) {
     lstrcpyW(g_microphone.data.szTip, tip.c_str());
     if (!g_microphone.SetVisible(true, changed)) return false;
     // Defer until icon registration and any pending Settings save have completed.
-    if (!g_micDecorated && !g_settings.tray.micPlacementAttempted)
-        PostMessageW(data.hWnd, kPlaceMic, 0, 0);
+    if (!g_micDecorated && (!g_settings.tray.micPlacementAttempted ||
+        (g_speaker.added && !g_settings.tray.balancePlacementAttempted)))
+        PostMessageW(data.hWnd, kPlaceIcons, 0, 0);
     return true;
 }
 
@@ -1018,6 +1020,8 @@ bool ApplyTrayIcons(TrayIcons icons) {
         return ShowMicrophone(true) && g_speaker.SetVisible(false);
     if (!g_speaker.added) RefreshBalanceTip(true);
     const bool speaker = g_speaker.SetVisible(true);
+    if (speaker && !g_settings.tray.balancePlacementAttempted)
+        PostMessageW(g_speaker.data.hWnd, kPlaceIcons, 0, 0);
     if (icons == TrayIcons::Speaker) return speaker && ShowMicrophone(false);
     return ShowMicrophone(true) && speaker;
 }
@@ -1110,8 +1114,8 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
         const auto command = static_cast<TrayCommand>(selected);
         preferences.icons = command == TrayCommand::SelectSpeaker ? TrayIcons::Speaker :
             command == TrayCommand::SelectMicrophone ? TrayIcons::Microphone : TrayIcons::Both;
-        // Removing the mic explicitly arms the next display. Explorer restarts,
-        // temporary overlays and Microphone <-> Both leave placement alone.
+        // Only explicitly removing an icon arms its next placement.
+        if (preferences.icons == TrayIcons::Microphone) preferences.balancePlacementAttempted = false;
         if (preferences.icons == TrayIcons::Speaker) preferences.micPlacementAttempted = false;
         if (!ApplyTrayIcons(preferences.icons)) {
             ApplyTrayIcons(g_settings.tray.icons);
@@ -1246,12 +1250,16 @@ void HandleTrayIconEvent(HWND hwnd, WPARAM wParam, LPARAM lParam, bool mic) {
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == kPlaceMic) {
-        if (RegisteredMicTrayId() && !g_settings.tray.micPlacementAttempted &&
-            g_settings.tray.icons != TrayIcons::Speaker) {
-            // Record before moving so a restart never undoes a manual reorder.
-            g_settings.tray.micPlacementAttempted = true;
-            if (SaveSettings(ConfigPath(), g_settings)) g_placeMic();
+    if (msg == kPlaceIcons) {
+        auto& tray = g_settings.tray;
+        const bool mic = tray.icons != TrayIcons::Speaker;
+        const bool balance = tray.icons != TrayIcons::Microphone;
+        // Wait for both registrations and for the call overlay to give back the mic.
+        if ((mic && !RegisteredMicTrayId()) || (balance && !g_speaker.added)) return 0;
+        if ((mic && !tray.micPlacementAttempted) || (balance && !tray.balancePlacementAttempted)) {
+            if (mic) tray.micPlacementAttempted = true;
+            if (balance) tray.balancePlacementAttempted = true;
+            if (SaveSettings(ConfigPath(), g_settings)) g_placeIcons();
         }
         return 0;
     }
@@ -1348,8 +1356,8 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
                                  AppCallback runApp, AppCallback shutdownApp,
                                  ShowNoticeCallback showNotice, ShowPopupCallback showMenu,
                                  WindowBalance::MoveNotice showMoveNotice, AppCallback micChanged,
-                                 WarningCallback showWarning, AppCallback placeMic) {
-    g_placeMic = placeMic;
+                                 WarningCallback showWarning, AppCallback placeIcons) {
+    g_placeIcons = placeIcons;
     g_showWarning = showWarning;
     g_micChanged = micChanged;
     const HINSTANCE hInstance = g_nativeModule;

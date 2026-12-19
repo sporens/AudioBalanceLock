@@ -118,11 +118,13 @@ int main(int argc, char** argv) {
     settings.tray.allMicrophones = true;
     assert(!settings.tray.micPlacementAttempted);
     settings.tray.micPlacementAttempted = true;
+    assert(!settings.tray.balancePlacementAttempted);
+    settings.tray.balancePlacementAttempted = true;
     settings.tray.muteGlow = true;
     settings.windowPanStrength = 40;
     assert(SaveSettings(path, settings));
     settings = LoadSettings(path);
-    assert(settings.tray.micPlacementAttempted);
+    assert(settings.tray.micPlacementAttempted && settings.tray.balancePlacementAttempted);
     assert(settings.tray.muteGlow && settings.tray.allMicrophones && settings.windowPanStrength == 40 && settings.output.fade == 20);
     assert(!settings.tray.unmutePrompts && settings.tray.muteKey == 'M');
 

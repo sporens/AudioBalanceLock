@@ -31,7 +31,7 @@ internal static class TrayPromotion
         return string.Equals(path, executable, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsMic(RegistryKey? icon, int uid, string executable) =>
+    private static bool IsMatchingIcon(RegistryKey? icon, int uid, string executable) =>
         icon != null && icon.GetValue("UID") is int value && value == uid &&
         icon.GetValue("IconGuid") == null &&
         Matches(icon.GetValue("ExecutablePath") as string, executable, ResolveFolder);
@@ -58,14 +58,14 @@ internal static class TrayPromotion
         foreach (var name in root.GetSubKeyNames())
         {
             using var icon = root.OpenSubKey(name);
-            if (!IsMic(icon, uid, executable)) continue;
+            if (!IsMatchingIcon(icon, uid, executable)) continue;
             if (match != null) return false;
             match = name;
         }
         if (match == null) return false;
 
         using var target = root.OpenSubKey(match, writable: true);
-        if (target == null || !IsMic(target, uid, executable)) return false;
+        if (target == null || !IsMatchingIcon(target, uid, executable)) return false;
         // An absent value is Explorer's default for some newly registered icons.
         if (target.GetValue("IsPromoted") is not (null or 0)) return false;
         target.SetValue("IsPromoted", 1, RegistryValueKind.DWord);
