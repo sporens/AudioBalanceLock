@@ -2,6 +2,9 @@
 #include <windowsx.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <devicetopology.h>
+#include "session_balance.h"
+#include "channel_probe.h"
 #include "audio_monitor.h"
 #include <shellapi.h>
 #include <algorithm>
@@ -33,6 +36,21 @@
 Settings g_settings;
 
 int g_lockedRearChannel = -1;
+struct BalanceMethod {
+    bool session = false;
+    bool tested = false;
+
+    static BalanceMethod ForOutput(const std::wstring& id, IAudioEndpointVolume& volume) {
+        const auto saved = g_settings.linkedChannels.find(id);
+        UINT count = 0;
+        if (saved == g_settings.linkedChannels.end() || FAILED(volume.GetChannelCount(&count)) || count != 2)
+            return {};
+        return {saved->second, true};
+    }
+
+    void Resolve(const std::wstring& id, IMMDevice& device, IAudioEndpointVolume& volume, float left, float right);
+};
+BalanceMethod g_method;
 IAudioEndpointVolume* g_endpointVolume = nullptr;
 IMMDevice* g_currentDevice = nullptr;
 ComPtr<IMMDeviceEnumerator> g_deviceEnumerator;
@@ -245,7 +263,16 @@ BalanceResult ApplyBalanceRatio(IAudioEndpointVolume* volume, float left, float 
         ? BalanceResult::Changed : BalanceResult::Unchanged;
 }
 
+BalanceResult ApplySessionBalance(IMMDevice* device, float left, float right) {
+    return WindowBalance::Refresh(device, BalancePosition(left, right), false)
+        ? BalanceResult::Unchanged : BalanceResult::Failed;
+}
+
 BalanceResult RestoreBalance() {
+    if (!g_currentDevice || !g_endpointVolume) return BalanceResult::Failed;
+    g_method.Resolve(g_settings.output.deviceId, *g_currentDevice, *g_endpointVolume, g_settings.output.left, g_settings.output.right);
+    if (g_method.session)
+        return ApplySessionBalance(g_currentDevice, g_settings.output.left, g_settings.output.right);
     return ApplyBalanceRatio(g_endpointVolume, g_settings.output.left, g_settings.output.right,
                              g_lockedRearChannel, g_settings.output.rearBalance, g_settings.output.fade);
 }
@@ -314,6 +341,7 @@ IMMDeviceEnumerator* DeviceEnumerator() {
 }
 
 void CleanupAudio() {
+    g_method = {};
     g_lockedRearChannel = -1;
     if (g_callback) {
         g_endpointVolume->UnregisterControlChangeNotify(g_callback);
@@ -328,6 +356,105 @@ void CleanupAudio() {
         g_currentDevice->Release();
         g_currentDevice = nullptr;
     }
+}
+
+bool HasA2dpId(IMMDevice& device) {
+    IPropertyStore* raw = nullptr;
+    if (FAILED(device.OpenPropertyStore(STGM_READ, &raw))) return false;
+    const ComPtr<IPropertyStore> store(raw);
+    for (const auto& key : {PKEY_Device_InstanceId, PKEY_Device_Parent, PKEY_Device_HardwareIds}) {
+        PROPVARIANT value{};
+        bool found = false;
+        if (SUCCEEDED(store->GetValue(key, &value))) {
+            if (value.vt == VT_LPWSTR && value.pwszVal)
+                found = SessionBalance::IsA2dp(value.pwszVal);
+            if (value.vt == (VT_VECTOR | VT_LPWSTR)) {
+                for (ULONG i = 0; i < value.calpwstr.cElems && !found; ++i) {
+                    auto id = value.calpwstr.pElems[i];
+                    found = id && SessionBalance::IsA2dp(id);
+                }
+            }
+        }
+        PropVariantClear(&value);
+        if (found) return true;
+    }
+    return false;
+}
+
+bool IsA2dpOutput(IMMDevice& device) {
+    if (HasA2dpId(device)) return true;
+    // MMDevice endpoints often expose only an SWD identity. Follow their connector
+    // to the actual adapter without parsing opaque endpoint strings.
+    IDeviceTopology* raw = nullptr;
+    if (FAILED(device.Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, nullptr,
+                               reinterpret_cast<void**>(&raw)))) return false;
+    const ComPtr<IDeviceTopology> topology(raw);
+    IConnector* link = nullptr;
+    if (FAILED(topology->GetConnector(0, &link))) return false;
+    const ComPtr<IConnector> connector(link);
+    LPWSTR id = nullptr;
+    if (FAILED(connector->GetDeviceIdConnectedTo(&id)) || !id) return false;
+    const ComString adapterId(id, CoTaskMemFree);
+    auto* devices = DeviceEnumerator();
+    IMMDevice* adapter = nullptr;
+    if (!devices || FAILED(devices->GetDevice(id, &adapter))) return false;
+    const ComPtr<IMMDevice> connected(adapter);
+    return HasA2dpId(*connected);
+}
+
+struct ChannelLevels {
+    IAudioEndpointVolume& volume;
+    bool range(float& minimum, float& maximum, float& step) {
+        return SUCCEEDED(volume.GetVolumeRange(&minimum, &maximum, &step));
+    }
+    bool read(float& left, float& right) {
+        return SUCCEEDED(volume.GetChannelVolumeLevel(0, &left))
+            && SUCCEEDED(volume.GetChannelVolumeLevel(1, &right));
+    }
+    bool write(float value) {
+        return SUCCEEDED(volume.SetChannelVolumeLevel(0, value, &kBalanceChange));
+    }
+};
+
+namespace BalanceSave {
+constexpr UINT_PTR Timer = 4;
+bool dirty = false;
+void Flush(HWND owner);
+
+void Schedule(HWND owner) {
+    dirty = true;
+    if (!SetTimer(owner, Timer, 400, nullptr)) Flush(owner);
+}
+}
+
+void BalanceMethod::Resolve(const std::wstring& id, IMMDevice& device, IAudioEndpointVolume& volume,
+                            float left, float right) {
+    if (tested || !BalancePosition(left, right)) return;
+    UINT count = 0;
+    if (FAILED(volume.GetChannelCount(&count)) || count != 2) return;
+    ChannelLevels channels{volume};
+    const auto result = ChannelProbe::Measure(channels);
+    tested = result != ChannelProbe::Result::AtMinimum;
+    if (result == ChannelProbe::Result::AtMinimum) return;
+    if (result != ChannelProbe::Result::Unknown) {
+        // On interruption, leave the new master level alone and avoid more endpoint writes.
+        session = result != ChannelProbe::Result::Independent;
+        if ((result == ChannelProbe::Result::Linked || result == ChannelProbe::Result::Independent)
+            && !id.empty() && id != L"default") {
+            g_settings.linkedChannels[id] = session;
+            BalanceSave::Schedule(g_speaker.data.hWnd);
+        }
+        return;
+    }
+    // Fall back to adapter identity only when the driver cannot demonstrate a step.
+    // Windows exposes an opt-out, not the negotiated AVRCP state of each headset.
+    DWORD disabled = 0, size = sizeof(disabled);
+    const auto status = RegGetValueW(HKEY_LOCAL_MACHINE,
+        L"SYSTEM\\CurrentControlSet\\Control\\Bluetooth\\Audio\\AVRCP\\CT", L"DisableAbsoluteVolume",
+        RRF_RT_REG_DWORD, nullptr, &disabled, &size);
+    if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND &&
+        (status != ERROR_SUCCESS || disabled)) return;
+    session = IsA2dpOutput(device);
 }
 
 bool CanSetBalance(IAudioEndpointVolume* volume) {
@@ -515,6 +642,7 @@ struct BalancePreview {
     ComPtr<IAudioEndpointVolume> volume;
     float originalLeft = 0.0f;
     float originalRight = 0.0f;
+    BalanceMethod method;
     bool targetsLockedDevice = false;
     bool adjusting = false;
     float previewLeft = 1.0f;
@@ -529,6 +657,17 @@ struct BalancePreview {
 
 BalancePreview g_preview;
 
+// A temporary Bluetooth preview owns the session gains until Apply or Cancel.
+void RefreshSessions() {
+    if (g_preview.adjusting && g_preview.method.session) {
+        WindowBalance::Refresh(g_preview.endpoint.get(),
+            BalancePosition(g_preview.previewLeft, g_preview.previewRight));
+    } else {
+        const auto& output = g_settings.output;
+        WindowBalance::Refresh(g_currentDevice, g_method.session ? BalancePosition(output.left, output.right) : 0);
+    }
+}
+
 // Use actual front-channel levels after the balance lock or preview has run.
 // Skip hidden icons and avoid shell updates when rounding gives the same text.
 void RefreshBalanceTip(bool registering = false) {
@@ -542,7 +681,11 @@ void RefreshBalanceTip(bool registering = false) {
     const int position = g_preview.targetsLockedDevice && g_preview.adjusting
         ? BalancePosition(g_preview.previewLeft, g_preview.previewRight)
         : BalancePosition(g_settings.output.left, g_settings.output.right);
-    const auto label = g_outputName.empty() ? std::wstring(L"Balance") : g_outputName.substr(0, 90);
+    auto label = g_outputName.empty() ? std::wstring(L"Balance") : g_outputName.substr(0, 90);
+    if (g_method.session) {
+        label = label.substr(0, 78) + L" · Session balance";
+        left = right = 0; // Show the software ratio even when hardware channels match.
+    }
     const auto tip = available ? BalanceTip(position, left, right, muted != FALSE, label)
                                : label + L"\nStereo output unavailable";
     if (tip == g_speaker.data.szTip) return;
@@ -558,14 +701,19 @@ void RefreshBalanceTip(bool registering = false) {
     lstrcpynW(g_speaker.data.szTip, tip.c_str(), ARRAYSIZE(g_speaker.data.szTip));
 }
 
+void BalanceSave::Flush(HWND owner) {
+    if (!dirty) return;
+    KillTimer(owner, Timer);
+    dirty = false;
+    if (!SaveSettings(ConfigPath(), g_settings)) WarnSave(L"Could not save balance settings");
+}
+
 namespace TrayWheel {
 constexpr UINT Adjust = WM_APP + 10;
-constexpr UINT_PTR SaveTimer = 4;
 HHOOK hook = nullptr;
 RECT bounds{};
 HWND surface = nullptr;
 BalanceWheel wheel;
-bool dirty = false;
 
 void Stop() {
     if (hook) UnhookWindowsHookEx(hook);
@@ -601,13 +749,6 @@ void Hover() {
     if (surface) hook = SetWindowsHookExW(WH_MOUSE_LL, Mouse, g_nativeModule, 0);
 }
 
-void Flush(HWND owner) {
-    if (!dirty) return;
-    KillTimer(owner, SaveTimer);
-    dirty = false;
-    if (!SaveSettings(ConfigPath(), g_settings)) WarnSave(L"Could not save the new balance");
-}
-
 void Apply(HWND owner, int steps, POINT point) {
     RECT current{};
     if (!g_speaker.Bounds(current) || !PtInRect(&current, point)) return;
@@ -623,8 +764,10 @@ void Apply(HWND owner, int steps, POINT point) {
     if (before == after) return;
     float left, right;
     SliderRatio(after, left, right);
-    if (ApplyBalanceRatio(g_endpointVolume, left, right, g_lockedRearChannel,
-                          output.rearBalance, output.fade) == BalanceResult::Failed) {
+    g_method.Resolve(g_settings.output.deviceId, *g_currentDevice, *g_endpointVolume, left, right);
+    const auto result = g_method.session ? ApplySessionBalance(g_currentDevice, left, right)
+        : ApplyBalanceRatio(g_endpointVolume, left, right, g_lockedRearChannel, output.rearBalance, output.fade);
+    if (result == BalanceResult::Failed) {
         RestoreBalance();
         RefreshBalanceTip();
         Stop();
@@ -635,12 +778,20 @@ void Apply(HWND owner, int steps, POINT point) {
     output.right = right;
     RefreshBalanceTip();
     // Apply every step immediately, but flush bal.txt once per burst.
-    dirty = true;
-    if (!SetTimer(owner, SaveTimer, 400, nullptr)) Flush(owner);
+    BalanceSave::Schedule(owner);
 }
 }
 
+void ResolvePreview(float left, float right) {
+    if (g_preview.targetsLockedDevice) g_preview.method = g_method;
+    g_preview.method.Resolve(g_preview.deviceId, *g_preview.endpoint, *g_preview.volume, left, right);
+    if (g_preview.targetsLockedDevice) g_method = g_preview.method;
+}
+
 BalanceResult ApplyPreviewBalance() {
+    ResolvePreview(g_preview.previewLeft, g_preview.previewRight);
+    if (g_preview.method.session)
+        return ApplySessionBalance(g_preview.endpoint.get(), g_preview.previewLeft, g_preview.previewRight);
     return ApplyBalanceRatio(g_preview.volume.get(), g_preview.previewLeft, g_preview.previewRight,
                              g_preview.rearChannel, g_preview.rearBalance, g_preview.fade);
 }
@@ -648,9 +799,12 @@ BalanceResult ApplyPreviewBalance() {
 void RefreshAudioEndpoint(HWND owner) {
     const auto& id = Route(g_settings.mode);
     const auto device = id.empty() ? ComPtr<IMMDevice>{} : FindActiveEndpoint(id);
-    if (g_settings.tray.panWindows) WindowBalance::Refresh(device.get());
-    if (SameEndpoint(device.get(), g_currentDevice) && CanSetBalance(g_endpointVolume)) return;
+    if (SameEndpoint(device.get(), g_currentDevice) && CanSetBalance(g_endpointVolume)) {
+        RefreshSessions();
+        return;
+    }
 
+    WindowBalance::Refresh(nullptr, 0);
     CleanupAudio();
     TrayWheel::wheel = {};
     g_outputName = device ? OutputName(device.get()) : L"";
@@ -674,7 +828,10 @@ void RefreshAudioEndpoint(HWND owner) {
     const bool known = g_settings.Profile(id) != nullptr;
     g_settings.SwitchOutput(initial);
     AdoptAudioEndpoint(device.get(), volume.get(), callback);
+    g_method = previewed ? g_preview.method : BalanceMethod::ForOutput(id, *volume);
     g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint.get(), device.get());
+    RefreshSessions();
+    if (g_method.session) return;
     const auto result = g_preview.targetsLockedDevice && g_preview.adjusting
         ? ApplyPreviewBalance()
         : known ? RestoreBalance() : BalanceResult::Unchanged;
@@ -686,7 +843,8 @@ void RefreshAudioEndpoint(HWND owner) {
 
 void EndBalancePreview(bool restore) {
     if (!g_preview.volume) return;
-    if (restore && g_preview.adjusting) {
+    const bool undoSession = restore && g_preview.adjusting && g_preview.method.session;
+    if (restore && g_preview.adjusting && !g_preview.method.session) {
         float master = 0.0f;
         if (g_preview.rearChannel >= 0 && g_preview.originalMaster > 0.0f &&
             SUCCEEDED(g_preview.volume->GetMasterVolumeLevelScalar(&master))) {
@@ -704,6 +862,7 @@ void EndBalancePreview(bool restore) {
     }
     const bool refreshTip = restore && g_preview.adjusting && g_preview.targetsLockedDevice;
     g_preview = {};
+    if (undoSession) RefreshSessions();
     if (refreshTip) RefreshBalanceTip();
 }
 
@@ -731,6 +890,8 @@ bool PrepareBalancePreview(const OutputDevice& device) {
     }
 
     g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint.get(), g_currentDevice);
+    g_preview.method = g_preview.targetsLockedDevice ? g_method
+        : BalanceMethod::ForOutput(device.id, *g_preview.volume);
     g_preview.rearChannel = FindRearPair(g_preview.endpoint.get(), g_preview.volume.get());
     if (g_preview.rearChannel >= 0 &&
         (FAILED(g_preview.volume->GetChannelVolumeLevelScalar(g_preview.rearChannel, &g_preview.originalRearLeft))
@@ -854,20 +1015,28 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
         return CommitResult::DeviceUnavailable;
     }
 
+    // Resolve before copying settings so Apply cannot discard a newly measured result.
+    float left, right;
+    SliderRatio(position, left, right);
+    ResolvePreview(left, right);
     Settings updated = g_settings;
     updated.mode = device->mode;
     updated.SwitchOutput(OutputBalance{device->id});
     auto& output = updated.output;
     output.rearBalance = rearBalance;
     output.fade = fade;
-    SliderRatio(position, output.left, output.right);
+    output.left = left;
+    output.right = right;
 
     auto* callback = RegisterVolumeCallback(owner, g_preview.volume.get());
     if (!callback) return CommitResult::DeviceUnavailable;
 
     // Keep the existing lock until the preview has been applied and saved successfully.
-    const bool applied = ApplyBalanceRatio(g_preview.volume.get(), output.left, output.right, g_preview.rearChannel,
-                                          output.rearBalance, output.fade) != BalanceResult::Failed;
+    const auto result = g_preview.method.session
+        ? ApplySessionBalance(g_preview.endpoint.get(), output.left, output.right)
+        : ApplyBalanceRatio(g_preview.volume.get(), output.left, output.right, g_preview.rearChannel,
+                            output.rearBalance, output.fade);
+    const bool applied = result != BalanceResult::Failed;
     if (!applied || !SaveSettings(ConfigPath(), updated)) {
         g_preview.volume->UnregisterControlChangeNotify(callback);
         callback->Release();
@@ -877,11 +1046,12 @@ CommitResult CommitBalance(HWND owner, const OutputDevice* device, int position,
     }
 
     AdoptAudioEndpoint(g_preview.endpoint.get(), g_preview.volume.get(), callback);
+    g_method = g_preview.method;
     g_settings = std::move(updated);
     g_outputName = OutputName(g_currentDevice);
     EndBalancePreview(false);
     RefreshBalanceTip();
-    if (g_settings.tray.panWindows) WindowBalance::Refresh(g_currentDevice);
+    RefreshSessions();
     return CommitResult::Success;
 }
 
@@ -1229,12 +1399,12 @@ BALANCE_EXPORT void ExecuteTrayCommand(HWND hwnd, UINT selected, LONG x, LONG y)
             break;
         }
         if (!SaveTrayPreferences(preferences)) {
-            if (enable) WindowBalance::Stop();
+            if (enable) WindowBalance::StopTracking();
             WarnSave(L"Could not save the window balance setting");
             break;
         }
-        if (!enable) WindowBalance::Stop();
-        if (enable) WindowBalance::Refresh(g_currentDevice);
+        if (!enable) WindowBalance::StopTracking();
+        else RefreshSessions();
         break;
     }
     case TrayCommand::ToggleUnmutePrompts: {
@@ -1349,8 +1519,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         TrayWheel::Apply(hwnd, static_cast<short>(wParam), {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         return 0;
     }
-    if (msg == WM_TIMER && wParam == TrayWheel::SaveTimer) {
-        TrayWheel::Flush(hwnd);
+    if (msg == WM_TIMER && wParam == BalanceSave::Timer) {
+        BalanceSave::Flush(hwnd);
         return 0;
     }
     if (msg == WM_HOTKEY && g_muteHotkeyId && wParam == static_cast<WPARAM>(g_muteHotkeyId)) {
@@ -1367,6 +1537,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == kRestoreMessage) {
         if (!g_callback || !g_callback->Consume(wParam)) return 0;
+        if (g_method.session) {
+            RefreshBalanceTip();
+            return 0;
+        }
         BalanceResult result;
         if (g_preview.adjusting && g_preview.targetsLockedDevice) {
             result = ApplyPreviewBalance();
@@ -1508,10 +1682,10 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
             if (g_settings.output.deviceId == L"default") g_settings.output.deviceId = g_defaultOutput;
         }
     }
+    g_speaker.Initialize(hwnd, 1, kTrayMessage);
     // Wait for the session snapshot before applying any automatic profiles.
     if (g_settings.mode != OutputMode::Automatic) RefreshAudioEndpoint(hwnd);
 
-    g_speaker.Initialize(hwnd, 1, kTrayMessage);
     g_microphone.Initialize(hwnd, 2, kMicMessage);
     const auto iconPath = ConfigPath().parent_path() / L"app.ico";
     const int iconWidth = GetSystemMetrics(SM_CXSMICON);
@@ -1545,7 +1719,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
 
     runApp();
     TrayWheel::Stop();
-    TrayWheel::Flush(hwnd);
+    BalanceSave::Flush(hwnd);
     if (g_muteHotkeyId) UnregisterHotKey(hwnd, g_muteHotkeyId);
     if (g_foregroundHook) UnhookWinEvent(g_foregroundHook);
     AudioMonitor::Stop();

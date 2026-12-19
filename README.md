@@ -35,11 +35,23 @@ The app saves a ratio. For example, with the left speaker at half the right spea
 - Choose **Restore balance** to reapply the saved ratio manually. Turn off **Settings → Audio balance → Notify when balance is restored** to silence restore notices.
 - In Automatic mode, a playback change while the panel is open cancels any unsaved preview on the old device and loads the new device’s balance. A pinned device stays selected if disconnected.
 
+### Linked stereo channels and Bluetooth headphones
+
+Hover over **Balance**. If the tooltip includes **Session balance**, the slider and tray wheel adjust the left and right channels of each supported stereo playback session on the selected output. Windows can keep its device sliders linked. You can leave **Balance by window position** off.
+
+On the first off-center adjustment for a stereo output, including a saved balance, the app checks whether the two channels move together. If they already differ, it uses the device controls directly. Otherwise it briefly lowers the left channel by one device step, reads both channels, restores the left level and verifies both. You might hear a brief dip. At minimum volume the test waits until volume rises.
+
+The app saves confirmed results in `bal.txt` by Windows output ID, even if you cancel the balance preview. Switching outputs, reconnecting the same device or restarting the app reuses the result. Windows may assign a new ID after re-pairing. To repeat detection after a driver or Absolute Volume change, exit the app, remove the relevant `linkedChannels=` line and reopen the app. A value of `1` means linked and `0` means independent.
+
+If both channels move together, the app uses session balance. If the driver cannot demonstrate a step, the app falls back to checking for a Bluetooth Classic stereo (A2DP) adapter and the Windows Absolute Volume setting. A volume change that interrupts the test causes the app to use session balance and avoid further device writes. The app never changes the Bluetooth setting.
+
+Play stereo music, move the slider left and right, and listen for the opposite ear to get quieter. **Cancel** restores the previous balance. **Apply** saves it for that output and new playback sessions. Mono calls and exclusive-mode playback are outside the shared stereo mixer. Exiting normally restores the original session levels.
+
 ### Balance by window position
 
 Enable **Settings → Audio balance → Balance by window position** to pan stereo apps as you move their windows. The center of the primary display is neutral. Move a window left and its right channel gets quieter. Move it right and its left channel gets quieter. This adjustment works on top of the saved output balance.
 
-The app tracks one window per audio session. Windows sharing a session also share its balance. Turning the feature off or exiting normally restores the session levels. Window movement tracking runs only while this option is enabled.
+The app tracks one window per audio session. If several windows share a session, as can happen in Chrome, dragging another window from that app makes its position control the shared balance. Switching focus alone keeps the current balance. Turning the feature off removes the window adjustment and keeps the saved output balance. Window movement tracking runs only while this option is enabled.
 
 For a subtler effect, exit the app and change `windowPanStrength=75` in `bal.txt`, then relaunch. Use a whole number from 0 to 100. At the far edge, 0 leaves the opposite channel unchanged and 100 silences it.
 

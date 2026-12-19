@@ -39,6 +39,8 @@ struct Settings {
     OutputMode mode = OutputMode::Automatic;
     OutputBalance output;
     std::map<std::wstring, OutputBalance> otherOutputs;
+    // A preview can establish the channel layout even if its balance is cancelled.
+    std::map<std::wstring, bool> linkedChannels;
 
     TrayPreferences tray;
     int windowPanStrength = 75;

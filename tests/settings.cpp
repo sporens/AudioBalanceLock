@@ -1,3 +1,5 @@
+#include "channel_probe.h"
+#include "session_balance.h"
 #include "../ui/native/settings.h"
 #include "../ui/native/playback_route.h"
 #include "../ui/native/balance_tip.h"
@@ -86,6 +88,8 @@ void CheckPlayback() {
 }
 
 int main(int argc, char** argv) {
+    TestSessionBalance();
+    TestChannelProbe();
     CheckPlayback();
     CheckMicrophones();
     BalanceWheel wheel;
@@ -149,6 +153,10 @@ int main(int argc, char** argv) {
 
     // Old files opt into automatic routing. Each physical output owns its own ratio.
     assert(settings.mode == OutputMode::Automatic);
+    assert(settings.linkedChannels.empty());
+    settings.linkedChannels[L"speakers"] = false;
+    settings.linkedChannels[L"headphones"] = true;
+    settings.linkedChannels[L"preview-only"] = true;
     settings.output.deviceId = L"speakers";
     settings.SwitchOutput(OutputBalance{L"headphones", 0.4f, 1.f});
     assert(settings.output.left == 0.4f && settings.output.rearBalance == NoRearBalance);
@@ -156,14 +164,19 @@ int main(int argc, char** argv) {
     assert(SaveSettings(path, settings));
     settings = LoadSettings(path);
     assert(settings.mode == OutputMode::Fixed && settings.output.deviceId == L"headphones");
+    assert(settings.linkedChannels.at(L"headphones") && !settings.linkedChannels.at(L"speakers"));
+    assert(settings.linkedChannels.at(L"preview-only") && !settings.Profile(L"preview-only"));
     settings.SwitchOutput(OutputBalance{L"speakers"});
     assert(settings.output.right == 0.65f && settings.output.rearBalance == -30 && settings.output.fade == 20);
     settings.SwitchOutput(OutputBalance{L"headphones"});
     assert(settings.output.left == 0.4f && settings.otherOutputs.size() == 1);
     settings.mode = OutputMode::WindowsDefault;
     assert(SaveSettings(path, settings) && LoadSettings(path).mode == OutputMode::WindowsDefault);
-    std::ofstream(path, std::ios::app) << "outputProfile=bad 2 1 0 0\noutputMode=4\n";
+    std::ofstream(path, std::ios::app) << "outputProfile=bad 2 1 0 0\noutputMode=4\n"
+        << "linkedChannels=default 1\nlinkedChannels=bad 2\nlinkedChannels=headphones 0 extra\n";
     settings = LoadSettings(path);
+    assert(settings.linkedChannels.size() == 3 && settings.linkedChannels.at(L"headphones"));
+    assert(!settings.linkedChannels.at(L"speakers"));
     assert(settings.otherOutputs.size() == 1 && settings.mode == OutputMode::WindowsDefault);
 
     // A sharing violation must leave the previous file intact.

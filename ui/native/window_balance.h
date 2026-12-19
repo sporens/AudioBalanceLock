@@ -10,8 +10,9 @@ constexpr UINT_PTR MoveTimer = 3;
 using MoveNotice = void (*)(HWND owner, const wchar_t* title, int pan);
 
 bool Start(HWND owner, int panStrength, MoveNotice showMoveNotice);
+void StopTracking();
 void Stop();
-void Refresh(IMMDevice* device);
+bool Refresh(IMMDevice* device, int balance, bool rescan = true);
 void UpdatePositions();
 void DisplayChanged();
 

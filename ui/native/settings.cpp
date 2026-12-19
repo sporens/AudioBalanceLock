@@ -16,6 +16,14 @@ void ReadOption(const std::wstring& line, Settings& settings) {
     if (separator == std::wstring::npos) return;
     const auto name = line.substr(0, separator);
     std::wistringstream value(line.substr(separator + 1));
+    if (name == L"linkedChannels") {
+        std::wstring id, linked;
+        wchar_t extra;
+        if (value >> id >> linked && !(value >> extra) && id != L"default" &&
+            (linked == L"0" || linked == L"1"))
+            settings.linkedChannels[id] = linked == L"1";
+        return;
+    }
     if (name == L"outputProfile") {
         OutputBalance profile;
         wchar_t extra;
@@ -128,6 +136,10 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
             if (!saved) break;
             saved = fwprintf(file, L"outputProfile=%ls %f %f %d %d\n", id.c_str(), profile.left,
                              profile.right, profile.rearBalance, profile.fade) >= 0;
+        }
+        for (const auto& [id, linked] : settings.linkedChannels) {
+            if (!saved) break;
+            saved = fwprintf(file, L"linkedChannels=%ls %d\n", id.c_str(), linked ? 1 : 0) >= 0;
         }
         saved = saved && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;

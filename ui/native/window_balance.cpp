@@ -1,5 +1,6 @@
 #include "window_balance.h"
 #include "com_ptr.h"
+#include "session_balance.h"
 
 #include <audioclient.h>
 #include <audiopolicy.h>
@@ -17,9 +18,11 @@
 namespace WindowBalance {
 namespace {
 
-using Stereo = std::array<float, 2>;
+using SessionBalance::Stereo;
 
 constexpr GUID kPanChange = {0xf1079574, 0xfcbb, 0x4d1d, {0x9b, 0xa6, 0x34, 0x4b, 0x13, 0x57, 0x2a, 0x1b}};
+
+enum class ApplyResult { Failed, Unchanged, Changed };
 
 struct Session {
     ComString id;
@@ -31,33 +34,24 @@ struct Session {
     bool active = true;
     bool moved = false;
     int pan = 0;
-    Stereo originalLevels{};
-    Stereo appliedLevels{};
+    SessionBalance::Levels levels{};
 
-    // Report a change only when Windows accepted a write to the session.
-    bool ApplyPan(int targetPan) {
-        if (targetPan == pan) return false;
+    ApplyResult ApplyPan(int targetPan, int balance = 0, bool verify = false) {
+        const auto gains = SessionBalance::Gains(balance, targetPan);
+        if (!verify && gains == levels.gains) {
+            pan = targetPan;
+            return ApplyResult::Unchanged;
+        }
         Stereo current{};
         const auto channels = static_cast<UINT32>(current.size());
-        // GetAllVolumes rejects a channel count that no longer matches the session.
-        if (FAILED(volume->GetAllVolumes(channels, current.data()))) return false;
-
-        // Recover the unpanned baseline for channels we last wrote. Keep any external
-        // changes so dragging and restoring don't overwrite another app's volume update.
-        Stereo baseline = current;
-        if (pan != 0) {
-            for (size_t i = 0; i < baseline.size(); ++i) {
-                if (std::fabs(current[i] - appliedLevels[i]) < 0.0001f) baseline[i] = originalLevels[i];
-            }
-        }
-        Stereo levels = baseline;
-        if (targetPan != 0) levels[targetPan > 0 ? 0 : 1] *= 1.0f - std::abs(targetPan) / 100.0f;
-        const bool changed = levels != current;
-        if (changed && FAILED(volume->SetAllVolumes(channels, levels.data(), &kPanChange))) return false;
-        originalLevels = baseline;
-        appliedLevels = levels;
+        if (FAILED(volume->GetAllVolumes(channels, current.data()))) return ApplyResult::Failed;
+        bool changed = false;
+        if (!levels.Apply(current, gains, [&](const Stereo& next) {
+            changed = SUCCEEDED(volume->SetAllVolumes(channels, next.data(), &kPanChange));
+            return changed;
+        })) return ApplyResult::Failed;
         pan = targetPan;
-        return changed;
+        return changed ? ApplyResult::Changed : ApplyResult::Unchanged;
     }
 };
 
@@ -70,10 +64,12 @@ HWINEVENTHOOK g_lifetimeHook = nullptr;
 bool g_rematch = false;
 bool g_movePending = false;
 int g_panStrength = 0;
+int g_balance = 0;
 struct Drag {
     HWND window = nullptr;
     bool finished = false;
     std::optional<int> appliedPan{};
+    bool matchPending = false;
 };
 Drag g_drag;
 ComString g_deviceId(nullptr, CoTaskMemFree);
@@ -227,6 +223,21 @@ void FindWindows(HWND preferred, WindowSearch& search) {
     EnumWindows(MatchWindow, data);
 }
 
+void FollowDraggedWindow() {
+    if (!std::exchange(g_drag.matchPending, false)) return;
+    const HWND window = g_drag.window;
+    const DWORD process = WindowProcess(window);
+    if (!process || !CanUseWindow(window)) return;
+    // A browser can share one audio helper across multiple top-level windows.
+    // Only an explicit drag can take over a valid match, never a focus change.
+    for (auto& session : g_sessions) {
+        if (session.window == window || !session.active) continue;
+        if (process != session.process && process != session.parentProcess) continue;
+        session.window = window;
+        session.moved = true;
+    }
+}
+
 void TrackWindows(HWND preferred) {
     // Keep a valid match through focus changes and minimization. One session can serve several windows.
     WindowSearch search{};
@@ -313,14 +324,14 @@ void TrackSession(IAudioSessionControl& control) {
         g_sessions.push_back({std::move(id), process, std::move(channels)});
 }
 
-void ScanSessions() {
+bool ScanSessions() {
     IAudioSessionEnumerator* enumerator = nullptr;
     HRESULT result = g_manager->GetSessionEnumerator(&enumerator);
     const ComPtr<IAudioSessionEnumerator> sessions(enumerator);
     int count = 0;
     if (SUCCEEDED(result)) result = sessions->GetCount(&count);
     if (result == AUDCLNT_E_DEVICE_INVALIDATED) ClearSessions();
-    if (FAILED(result)) return;
+    if (FAILED(result)) return false;
 
     for (auto& session : g_sessions) session.seen = false;
     bool complete = true;
@@ -334,13 +345,14 @@ void ScanSessions() {
         TrackSession(*session);
     }
     // A transient failure to read an entry doesn't mean a session has ended.
-    if (!complete) return;
+    if (!complete) return true;
     const auto ended = std::remove_if(g_sessions.begin(), g_sessions.end(), [](Session& session) {
         if (session.seen) return false;
         session.ApplyPan(0);
         return true;
     });
     g_sessions.erase(ended, g_sessions.end());
+    return true;
 }
 
 void QueuePositionUpdate() {
@@ -383,35 +395,38 @@ void CALLBACK WindowMoved(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG c
 void CALLBACK DragChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG, LONG, DWORD, DWORD) {
     if (!g_owner || !window) return;
     if (event == EVENT_SYSTEM_MOVESIZESTART || g_drag.window != window) g_drag = {window};
-    if (event == EVENT_SYSTEM_MOVESIZEEND) {
-        g_drag.finished = true;
-        QueuePositionUpdate();
-    }
+    g_drag.matchPending = true;
+    g_drag.finished = event == EVENT_SYSTEM_MOVESIZEEND;
+    QueuePositionUpdate();
 }
 
-void UpdatePositions(bool all) {
-    if (!g_owner) return;
+bool UpdatePositions(bool all, bool verify = false) {
+    bool ok = true;
     if (g_movePending) {
         KillTimer(g_owner, MoveTimer);
         g_movePending = false;
     }
+    FollowDraggedWindow();
     const HWND movedWindow = g_drag.finished ? g_drag.window : nullptr;
     for (auto& session : g_sessions) {
         if (!all && !session.moved && !(movedWindow && movedWindow == session.window)) continue;
         session.moved = false;
-        if (!session.active) continue;
-        const int pan = PanForWindow(session);
-        const bool changed = session.ApplyPan(pan);
-        if (changed && session.window && session.window == g_drag.window) g_drag.appliedPan = pan;
+        if (!session.active && !all) continue;
+        const int pan = g_owner ? PanForWindow(session) : 0;
+        const auto result = session.ApplyPan(pan, g_balance, verify && session.active && g_balance != 0);
+        if (result == ApplyResult::Failed && session.active) ok = false;
+        if (result == ApplyResult::Changed && session.window && session.window == g_drag.window)
+            g_drag.appliedPan = pan;
     }
     if (g_drag.finished) {
         // A previous update during the drag may have applied the final value already.
         const Drag completed = std::exchange(g_drag, Drag{});
-        if (!completed.appliedPan || !g_showMoveNotice) return;
+        if (!completed.appliedPan || !g_showMoveNotice) return ok;
         wchar_t title[256]{};
         GetWindowTextW(completed.window, title, ARRAYSIZE(title));
         g_showMoveNotice(g_owner, title, *completed.appliedPan);
     }
+    return ok;
 }
 
 }
@@ -441,7 +456,7 @@ bool Start(HWND owner, int panStrength, MoveNotice showMoveNotice) {
     return true;
 }
 
-void Stop() {
+void StopTracking() {
     if (!g_owner) return;
     UnhookWinEvent(g_moveHook);
     UnhookWinEvent(g_dragHook);
@@ -452,31 +467,50 @@ void Stop() {
     g_showMoveNotice = nullptr;
     g_movePending = false;
     g_drag = {};
+    for (auto& session : g_sessions) session.window = nullptr;
+    if (g_balance) UpdatePositions(true);
+    else ClearSessions();
+}
+
+void Stop() {
+    g_balance = 0;
+    StopTracking();
     ClearSessions();
     std::vector<Session>().swap(g_sessions);
 }
 
-void Refresh(IMMDevice* device) {
-    if (!g_owner) return;
-    if (PrimaryMonitor() != g_span.primary) g_span = ReadDisplaySpan();
-    LPWSTR endpointId = nullptr;
-    if (!device || FAILED(device->GetId(&endpointId))) {
+bool Refresh(IMMDevice* device, int balance, bool rescan) {
+    g_balance = balance;
+    if (device && !g_owner && !balance && g_manager && !UpdatePositions(true)) return false;
+    if (!device || (!g_owner && !balance)) {
         ClearSessions();
-        return;
+        return !balance;
+    }
+    if (g_owner && PrimaryMonitor() != g_span.primary) g_span = ReadDisplaySpan();
+    LPWSTR endpointId = nullptr;
+    if (FAILED(device->GetId(&endpointId))) {
+        ClearSessions();
+        return false;
     }
     ComString id(endpointId, CoTaskMemFree);
     if (!g_manager || lstrcmpW(g_deviceId.get(), id.get()) != 0) {
         ClearSessions();
         IAudioSessionManager2* manager = nullptr;
         if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
-                                    reinterpret_cast<void**>(&manager)))) return;
+                                    reinterpret_cast<void**>(&manager)))) return false;
         g_manager.reset(manager);
         g_deviceId = std::move(id);
+        rescan = true;
     }
 
-    ScanSessions();
-    TrackWindows(g_drag.finished ? g_drag.window : nullptr);
-    UpdatePositions(true);
+    if (rescan) {
+        if (!ScanSessions()) {
+            ClearSessions();
+            return false;
+        }
+        if (g_owner) TrackWindows(g_drag.finished ? g_drag.window : nullptr);
+    }
+    return UpdatePositions(true, rescan);
 }
 
 void UpdatePositions() {
