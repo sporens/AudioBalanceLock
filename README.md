@@ -84,11 +84,13 @@ Right-click a tray icon and choose **Settings… → Microphone**.
 
 The experimental red mic overlay uses Explorer’s accessibility information on English Windows taskbars. It temporarily hides the separate microphone icon while it covers a matching indicator. The speaker stays visible if selected. If the match is ambiguous, missing, or shared with camera or location activity, the app keeps its normal tray icons. Windows controls its own privacy indicator, so both icons may appear.
 
-### Move the microphone next to the system controls
+### Show the microphone next to the system controls
 
-On Windows 11, choose **Settings → Application → Tray icons → Microphone** or **Both**, then **Move mic next to system controls**. Make sure the app microphone is visible on the main taskbar first. If necessary, drag it out of the hidden icons menu and end any recording that activates the red overlay.
+On Windows 11, choose **Settings → Application → Tray icons → Microphone** or **Both**, then **Show mic next to system controls**. End any recording that activates the red overlay first.
 
-This experimental action briefly focuses the taskbar and uses **Alt+Shift+Right** to move the microphone to the rightmost app position, beside the system controls. Leave the keyboard and mouse idle until it finishes. Explorer controls the final spacing and order. You can drag the icon elsewhere afterward. The app never runs this action in the background.
+This experimental action asks Explorer to show the microphone even if it is in the hidden icons menu. It sets the current user's `IsPromoted` preference only when the executable path and microphone icon ID uniquely identify the tray entry. This Windows setting is undocumented. If the microphone stays hidden, drag it onto the taskbar and try again.
+
+The app briefly focuses the taskbar and uses **Alt+Shift+Right** to move the microphone to the rightmost app position. Leave the keyboard and mouse idle until it finishes. Explorer controls the final spacing and order. You can move or hide the icon afterward. The app never runs this action in the background.
 
 ## Tray and keyboard controls
 

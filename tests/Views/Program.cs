@@ -23,6 +23,7 @@ internal static partial class Program
                 CheckUpdates();
                 MicButtonChecks.Run();
                 CheckTrayPlacement();
+                CheckTrayPromotion();
                 if (args.Length == 1) Directory.CreateDirectory(args[0]);
                 foreach (bool dark in new[] { false, true })
                 {
@@ -61,6 +62,50 @@ internal static partial class Program
             }
         };
         return app.Run();
+    }
+
+    private static void CheckTrayPromotion()
+    {
+        const string exe = @"C:\Apps\AudioBalanceLock.exe";
+        var folder = Guid.NewGuid();
+        if (!TrayPromotion.Matches($@"{folder:B}\audiobalancelock.exe", exe,
+                id => id == folder ? @"C:\Apps" : null) ||
+            TrayPromotion.Matches($@"{folder:B}\AudioBalanceLock.exe", exe, _ => null))
+            throw new Exception("Known folder matching failed.");
+
+        // Never exercise this test against the user's real notification area.
+        string path = $@"Software\AudioBalanceLock.Tests.{Guid.NewGuid():N}";
+        using var user = Microsoft.Win32.Registry.CurrentUser;
+        try
+        {
+            using var root = user.CreateSubKey(path);
+            Microsoft.Win32.RegistryKey Add(string name, string executable, int uid)
+            {
+                var icon = root.CreateSubKey(name);
+                icon.SetValue("ExecutablePath", executable);
+                icon.SetValue("UID", uid);
+                return icon;
+            }
+            using var speaker = Add("1", exe, 1);
+            using var other = Add("2", @"C:\Other\AudioBalanceLock.exe", 2);
+            using var mic = Add("3", exe, 2);
+            using var readOnly = user.OpenSubKey(path)!;
+            if (!TrayPromotion.Promote(readOnly, 2, exe) || mic.GetValue("IsPromoted") is not 1 ||
+                speaker.GetValue("IsPromoted") != null || other.GetValue("IsPromoted") != null ||
+                TrayPromotion.Promote(readOnly, 2, exe))
+                throw new Exception("Only the microphone should be promoted, once.");
+            mic.SetValue("IsPromoted", 0);
+            if (!TrayPromotion.Promote(readOnly, 2, exe)) throw new Exception("Hidden mic was skipped.");
+            mic.SetValue("IsPromoted", 0);
+            using var duplicate = Add("4", exe, 2);
+            if (TrayPromotion.Promote(readOnly, 2, exe) || mic.GetValue("IsPromoted") is not 0 ||
+                duplicate.GetValue("IsPromoted") != null)
+                throw new Exception("Ambiguous tray identities must be left alone.");
+        }
+        finally
+        {
+            user.DeleteSubKeyTree(path, throwOnMissingSubKey: false);
+        }
     }
 
     private static void CheckTrayPlacement()

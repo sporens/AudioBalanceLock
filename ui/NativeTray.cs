@@ -45,6 +45,9 @@ internal static class NativeTray
     internal static extern void AcceptMicPrompt(uint token);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int RegisteredMicTrayId();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern bool MicTrayCenter(out int x, out int y);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]

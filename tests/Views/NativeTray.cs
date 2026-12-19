@@ -16,6 +16,7 @@ internal static class NativeTray
 
     internal static int GetMicMute() => Muted ? 1 : 0;
     internal static TrayOptions GetTrayOptions() => Options;
+    internal static int RegisteredMicTrayId() => 0;
     internal static bool MicTrayCenter(out int x, out int y) { x = y = 0; return false; }
     internal static bool MoveMicRight(nint bar, int x, int y, uint lastInput) => throw new InvalidOperationException();
     internal static void FocusTrayIcon() { }

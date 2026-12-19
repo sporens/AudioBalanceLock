@@ -11,7 +11,7 @@ namespace AudioBalanceLock;
 // Explicit, one-time Windows 11 taskbar action. Explorer owns the icon order.
 internal static class TrayPlacement
 {
-    private const string Unavailable = "Show the app microphone on the main taskbar and stop recording first.";
+    private const string Unavailable = "Stop recording and drag the microphone from hidden icons to the main taskbar if needed.";
     private const string Stopped = "Move stopped. You can drag the microphone next to the system controls.";
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -83,10 +83,20 @@ internal static class TrayPlacement
 
     internal static async Task<string> MoveAsync(Window settings)
     {
-        if (!NativeTray.MicTrayCenter(out int x, out int y)) return Unavailable;
+        int uid = NativeTray.RegisteredMicTrayId();
+        if (uid == 0) return Unavailable;
         var owner = new WindowInteropHelper(settings).Handle;
         nint bar = FindWindowW("Shell_TrayWnd", null);
-        if (bar == 0 || GetForegroundWindow() != owner || !SetForegroundWindow(bar)) return Stopped;
+        if (bar == 0 || GetForegroundWindow() != owner) return Stopped;
+
+        // Promotion is a one-time request. Give Explorer time to update the
+        // taskbar before fetching coordinates, which may still point at overflow.
+        bool promoted = await Task.Run(() => TrayPromotion.TryPromote(uid));
+        if (promoted) await Task.Delay(350);
+        if (!settings.IsVisible || GetForegroundWindow() != owner ||
+            bar != FindWindowW("Shell_TrayWnd", null)) return Stopped;
+        if (!NativeTray.MicTrayCenter(out int x, out int y)) return Unavailable;
+        if (!SetForegroundWindow(bar)) return Stopped;
         try
         {
             int? expected = null;
@@ -100,7 +110,8 @@ internal static class TrayPlacement
                     return Stopped;
                 if (expected.HasValue && remaining != expected) return Stopped;
                 if (remaining < 0) return Unavailable;
-                if (remaining == 0) return step == 0 ? "Microphone already in position." : "Microphone moved.";
+                if (remaining == 0) return step == 0 && !promoted
+                    ? "Microphone already in position." : "Microphone shown next to system controls.";
                 if (remaining > 64 || !NativeTray.MoveMicRight(bar, x, y, input)) return Stopped;
                 expected = remaining - 1;
 

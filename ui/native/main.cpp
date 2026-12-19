@@ -773,6 +773,10 @@ BALANCE_EXPORT void PositionBalancePopup(HWND window, LONG x, LONG y) {
     }
 }
 
+BALANCE_EXPORT int RegisteredMicTrayId() {
+    return g_microphone.added ? static_cast<int>(g_microphone.data.uID) : 0;
+}
+
 // Called on the tray thread. Never send a shortcut based solely on a stale
 // accessibility snapshot. Check the actual icon, foreground and user input again.
 BALANCE_EXPORT BOOL MicTrayCenter(int* x, int* y) {
