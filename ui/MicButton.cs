@@ -49,6 +49,14 @@ internal static class MicButton
             || text.Contains(" mic ", IgnoreCase) || text.Contains(" in Microsoft Teams", IgnoreCase);
     }
 
+    internal static (int X, int Y, int Width, int Height, int Glyph) ButtonArea(
+        double left, double top, double right, double bottom, int iconPixels)
+    {
+        int x = (int)Math.Floor(left), y = (int)Math.Floor(top);
+        int width = (int)Math.Ceiling(right) - x, height = (int)Math.Ceiling(bottom) - y;
+        return (x, y, width, height, Math.Min(iconPixels, Math.Min(width, height)));
+    }
+
     // Some call buttons include horizontal padding. Exclude wide compound controls.
     internal static bool Fits(MicTarget kind, double width, double height) =>
         kind != MicTarget.None && width >= 16 && height >= 16 &&

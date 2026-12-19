@@ -15,7 +15,13 @@ namespace AudioBalanceLock;
 // Experimental. Explorer's XAML names are private and may change between builds.
 internal sealed class MicRing : Window
 {
-    private readonly Image icon = new() { Stretch = Stretch.Uniform };
+    private readonly Image icon = new()
+    {
+        Stretch = Stretch.Uniform,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
+        IsHitTestVisible = false
+    };
     private int displayedMute = -1;
     private bool enabled;
     private TaskbarWatch? watch;
@@ -31,14 +37,12 @@ internal sealed class MicRing : Window
         ShowInTaskbar = false;
         Topmost = true;
         Width = Height = SystemParameters.SmallIconWidth;
-        // A nonzero alpha keeps gaps around the glyph clickable without a visible disc.
+        // Fully transparent pixels in a layered window pass clicks through to
+        // Explorer. Keep the entire button, including its corners, hit-testable.
         Content = new Grid
         {
-            Children =
-            {
-                new System.Windows.Shapes.Ellipse { Fill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) },
-                icon
-            }
+            Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)),
+            Children = { icon }
         };
         MouseLeftButtonUp += (_, _) => ClickRing(false);
         MouseRightButtonUp += (_, _) => ClickRing(true);
@@ -111,16 +115,19 @@ internal sealed class MicRing : Window
             const int smallIconWidth = 49; // SM_CXSMICON
             uint dpi = GetDpiForWindow(FindWindowW("Shell_TrayWnd", null));
             int size = dpi == 0 ? ((BitmapSource)icon.Source).PixelWidth : GetSystemMetricsForDpi(smallIconWidth, dpi);
-            size = Math.Min(size, (int)Math.Min(bounds.Width, bounds.Height));
+            var area = ButtonArea(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom, size);
             // Explorer can swap the privacy glyph for a call button in the
             // same rectangle and raise the taskbar above our previous window.
             var handle = new WindowInteropHelper(this).EnsureHandle();
-            if (!SetWindowPos(handle, -1, (int)bounds.X + ((int)bounds.Width - size) / 2,
-                (int)bounds.Y + ((int)bounds.Height - size) / 2, size, size, 0x0010))
+            if (!SetWindowPos(handle, -1, area.X, area.Y, area.Width, area.Height, 0x0010))
             {
                 RestoreIcon();
                 return;
             }
+            // UI Automation and SetWindowPos use pixels. WPF sizes the image in DIPs.
+            var scale = VisualTreeHelper.GetDpi(this);
+            icon.Width = area.Glyph / scale.DpiScaleX;
+            icon.Height = area.Glyph / scale.DpiScaleY;
             target = bounds;
             if (!IsVisible) Show();
             NativeTray.SetMicDecorated(true);
