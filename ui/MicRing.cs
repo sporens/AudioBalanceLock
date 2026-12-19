@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using static AudioBalanceLock.MicButton;
 
 namespace AudioBalanceLock;
 
@@ -16,7 +17,6 @@ internal sealed class MicRing : Window
 {
     private readonly Image icon = new() { Stretch = Stretch.Uniform };
     private int displayedMute = -1;
-    private int displayedSize;
     private bool enabled;
     private TaskbarWatch? watch;
     private Rect target;
@@ -112,11 +112,8 @@ internal sealed class MicRing : Window
             uint dpi = GetDpiForWindow(FindWindowW("Shell_TrayWnd", null));
             int size = dpi == 0 ? ((BitmapSource)icon.Source).PixelWidth : GetSystemMetricsForDpi(smallIconWidth, dpi);
             size = Math.Min(size, (int)Math.Min(bounds.Width, bounds.Height));
-            if (IsVisible && bounds == target && size == displayedSize)
-            {
-                NativeTray.SetMicDecorated(true);
-                return;
-            }
+            // Explorer can swap the privacy glyph for a call button in the
+            // same rectangle and raise the taskbar above our previous window.
             var handle = new WindowInteropHelper(this).EnsureHandle();
             if (!SetWindowPos(handle, -1, (int)bounds.X + ((int)bounds.Width - size) / 2,
                 (int)bounds.Y + ((int)bounds.Height - size) / 2, size, size, 0x0010))
@@ -124,7 +121,6 @@ internal sealed class MicRing : Window
                 RestoreIcon();
                 return;
             }
-            displayedSize = size;
             target = bounds;
             if (!IsVisible) Show();
             NativeTray.SetMicDecorated(true);
@@ -135,40 +131,6 @@ internal sealed class MicRing : Window
             if (!Dispatcher.HasShutdownStarted) RestoreIcon();
         }
     }
-
-    private const string PrivacyButton = "SystemTray.PrivacyButton";
-    private const string MicrophoneButton = "SystemTray.MicrophoneButton";
-    private const string SystemIcon = "SystemTrayIcon";
-
-    // Explorer can expose a generic button class and put the usage details in
-    // HelpText or ItemStatus. Never match NotifyItemIcon (including our own).
-    internal static bool Matches(string className, string id, string name, string help, string status)
-    {
-        if (id == "NotifyItemIcon") return false;
-        bool dedicated = className is PrivacyButton or MicrophoneButton;
-        if (!dedicated && (id != SystemIcon || !className.StartsWith("SystemTray.", StringComparison.Ordinal)))
-            return false;
-
-        const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
-        string details = $"{name} {help} {status}";
-        if (details.Contains("location", ignoreCase) || details.Contains("camera", ignoreCase)
-            || details.Contains("screen capture", ignoreCase))
-            return false;
-
-        if (className == MicrophoneButton) return true;
-        string label = name.Trim();
-        if (details.Contains("microphone", ignoreCase))
-            return dedicated || label.Length == 0 || IsMicLabel(label);
-        // Some builds expose only the resource label "Privacy". Accept it
-        // during confirmed capture only, with no conflicting usage details.
-        return label.Equals("Privacy", ignoreCase)
-            && string.IsNullOrWhiteSpace(help) && string.IsNullOrWhiteSpace(status);
-    }
-
-    private static bool IsMicLabel(string label) =>
-        label.StartsWith("Privacy", StringComparison.OrdinalIgnoreCase)
-        || label.StartsWith("Microphone", StringComparison.OrdinalIgnoreCase)
-        || label.StartsWith("Apps using your microphone", StringComparison.OrdinalIgnoreCase);
 
     private static Rect FindMicButton(AutomationElement bar)
     {
@@ -188,22 +150,32 @@ internal sealed class MicRing : Window
             buttons = bar.FindAll(TreeScope.Descendants, new OrCondition(
                 new PropertyCondition(AutomationElement.ClassNameProperty, PrivacyButton),
                 new PropertyCondition(AutomationElement.ClassNameProperty, MicrophoneButton),
-                new PropertyCondition(AutomationElement.AutomationIdProperty, SystemIcon)));
+                new PropertyCondition(AutomationElement.AutomationIdProperty, SystemIcon),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)));
         }
         Rect match = Rect.Empty;
+        Rect taskbar = bar.Current.BoundingRectangle;
+        MicTarget best = MicTarget.None;
+        bool ambiguous = false;
         foreach (AutomationElement button in buttons)
         {
             var info = button.Cached;
-            if (info.IsOffscreen || !Matches(info.ClassName, info.AutomationId, info.Name,
-                info.HelpText, info.ItemStatus)) continue;
+            if (info.IsOffscreen) continue;
+            var kind = Identify(info.ClassName, info.AutomationId, info.Name, info.HelpText, info.ItemStatus);
             Rect bounds = info.BoundingRectangle;
-            if (bounds.IsEmpty || bounds.Width < 16 || bounds.Height < 16 ||
-                bounds.Width > bounds.Height || !bar.Current.BoundingRectangle.Contains(bounds))
+            if (kind < best || !Fits(kind, bounds.Width, bounds.Height) || !taskbar.Contains(bounds))
                 continue;
-            if (!match.IsEmpty && bounds != match) return Rect.Empty;
+            if (kind == best)
+            {
+                ambiguous |= bounds != match;
+                continue;
+            }
+            // Prefer a dedicated call control over a generic privacy indicator.
+            best = kind;
             match = bounds;
+            ambiguous = false;
         }
-        return match;
+        return ambiguous ? Rect.Empty : match;
     }
 
     // UI Automation subscriptions must be added and removed on the same MTA
@@ -245,10 +217,12 @@ internal sealed class MicRing : Window
             {
                 if (sender is not AutomationElement element) return;
                 var info = element.Cached;
+                // Help text alone can change when a call starts or ends.
+                if (info.AutomationId == "NotifyItemIcon" ||
+                    !info.ClassName.StartsWith("SystemTray.", StringComparison.Ordinal)) return;
                 if (info.ClassName is PrivacyButton or MicrophoneButton ||
-                    (info.AutomationId == SystemIcon && (IsMicLabel(info.Name)
-                        || args.OldValue is string old && IsMicLabel(old)
-                        || args.NewValue is string current && IsMicLabel(current))))
+                    Identify(info.ClassName, info.AutomationId, info.Name, info.HelpText, info.ItemStatus) != MicTarget.None ||
+                    (args.OldValue is string old && Identify(info.ClassName, info.AutomationId, old, "", "") != MicTarget.None))
                     Signal();
             }
             catch (ElementNotAvailableException) { Signal(); }
@@ -294,6 +268,8 @@ internal sealed class MicRing : Window
                                 metadata.Add(AutomationElement.ClassNameProperty);
                                 metadata.Add(AutomationElement.AutomationIdProperty);
                                 metadata.Add(AutomationElement.NameProperty);
+                                metadata.Add(AutomationElement.HelpTextProperty);
+                                metadata.Add(AutomationElement.ItemStatusProperty);
                                 using var cache = metadata.Activate();
                                 Automation.AddAutomationPropertyChangedEventHandler(bar, TreeScope.Subtree,
                                     ButtonChanged, AutomationElement.BoundingRectangleProperty,

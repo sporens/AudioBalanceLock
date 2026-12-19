@@ -21,6 +21,7 @@ internal static partial class Program
             try
             {
                 CheckUpdates();
+                MicButtonChecks.Run();
                 if (args.Length == 1) Directory.CreateDirectory(args[0]);
                 foreach (bool dark in new[] { false, true })
                 {
