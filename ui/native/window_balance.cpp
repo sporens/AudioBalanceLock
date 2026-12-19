@@ -1,6 +1,7 @@
 #include "window_balance.h"
 #include "com_ptr.h"
 #include "session_balance.h"
+#include "audio_monitor.h"
 
 #include <audioclient.h>
 #include <audiopolicy.h>
@@ -20,8 +21,6 @@ namespace {
 
 using SessionBalance::Stereo;
 
-constexpr GUID kPanChange = {0xf1079574, 0xfcbb, 0x4d1d, {0x9b, 0xa6, 0x34, 0x4b, 0x13, 0x57, 0x2a, 0x1b}};
-
 enum class ApplyResult { Failed, Unchanged, Changed };
 
 struct Session {
@@ -38,16 +37,17 @@ struct Session {
 
     ApplyResult ApplyPan(int targetPan, int balance = 0, bool verify = false) {
         const auto gains = SessionBalance::Gains(balance, targetPan);
-        if (!verify && gains == levels.gains) {
+        if (!verify && !levels.NeedsRead(gains)) {
             pan = targetPan;
             return ApplyResult::Unchanged;
         }
+        levels.needsCheck = true;
         Stereo current{};
         const auto channels = static_cast<UINT32>(current.size());
         if (FAILED(volume->GetAllVolumes(channels, current.data()))) return ApplyResult::Failed;
         bool changed = false;
         if (!levels.Apply(current, gains, [&](const Stereo& next) {
-            changed = SUCCEEDED(volume->SetAllVolumes(channels, next.data(), &kPanChange));
+            changed = SUCCEEDED(volume->SetAllVolumes(channels, next.data(), &AudioMonitor::SessionChange));
             return changed;
         })) return ApplyResult::Failed;
         pan = targetPan;
@@ -292,46 +292,57 @@ void ClearSessions() {
     g_deviceId.reset();
 }
 
-void TrackSession(IAudioSessionControl& control) {
+bool TrackSession(IAudioSessionControl& control) {
     AudioSessionState state;
-    if (FAILED(control.GetState(&state)) || state == AudioSessionStateExpired) return;
+    if (FAILED(control.GetState(&state))) return false;
+    if (state == AudioSessionStateExpired) return true;
     IAudioSessionControl2* details = nullptr;
-    if (FAILED(control.QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&details)))) return;
+    if (FAILED(control.QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&details)))) return false;
     const ComPtr<IAudioSessionControl2> sessionControl(details);
     LPWSTR instanceId = nullptr;
-    if (FAILED(details->GetSessionInstanceIdentifier(&instanceId))) return;
+    if (FAILED(details->GetSessionInstanceIdentifier(&instanceId))) return false;
     ComString id(instanceId, CoTaskMemFree);
     // Preserve the window and original levels when an existing session pauses.
     for (auto& session : g_sessions) {
         if (lstrcmpW(session.id.get(), id.get()) == 0) {
             session.seen = true;
+            if (!session.active && state == AudioSessionStateActive) session.levels.Resume();
+            if (session.levels.needsCheck) {
+                IChannelAudioVolume* fresh = nullptr;
+                if (FAILED(control.QueryInterface(IID_PPV_ARGS(&fresh)))) return false;
+                session.volume.reset(fresh);
+            }
             session.active = state == AudioSessionStateActive;
-            return;
+            return true;
         }
     }
-    if (state != AudioSessionStateActive) return;
+    if (state != AudioSessionStateActive) return true;
 
     DWORD process = 0;
     // A shared session still supplies the PID of its creator.
     if (details->IsSystemSoundsSession() != S_FALSE || FAILED(details->GetProcessId(&process))
-        || !process || process == GetCurrentProcessId()) return;
+        || !process || process == GetCurrentProcessId()) return true;
 
     IChannelAudioVolume* volume = nullptr;
-    if (FAILED(control.QueryInterface(__uuidof(IChannelAudioVolume), reinterpret_cast<void**>(&volume)))) return;
+    if (FAILED(control.QueryInterface(__uuidof(IChannelAudioVolume), reinterpret_cast<void**>(&volume)))) return true;
     ComPtr<IChannelAudioVolume> channels(volume);
     UINT32 count = 0;
-    if (SUCCEEDED(channels->GetChannelCount(&count)) && count == 2)
+    if (FAILED(channels->GetChannelCount(&count))) return false;
+    if (count == 2)
         g_sessions.push_back({std::move(id), process, std::move(channels)});
+    return true;
 }
 
-bool ScanSessions() {
+enum class ScanResult { Failed, Partial, Complete };
+
+ScanResult ScanSessions() {
     IAudioSessionEnumerator* enumerator = nullptr;
     HRESULT result = g_manager->GetSessionEnumerator(&enumerator);
     const ComPtr<IAudioSessionEnumerator> sessions(enumerator);
     int count = 0;
     if (SUCCEEDED(result)) result = sessions->GetCount(&count);
-    if (result == AUDCLNT_E_DEVICE_INVALIDATED) ClearSessions();
-    if (FAILED(result)) return false;
+    if (result == AUDCLNT_E_DEVICE_INVALIDATED) Reopen();
+    if (FAILED(result)) return ScanResult::Failed;
 
     for (auto& session : g_sessions) session.seen = false;
     bool complete = true;
@@ -342,17 +353,17 @@ bool ScanSessions() {
             continue;
         }
         const ComPtr<IAudioSessionControl> session(control);
-        TrackSession(*session);
+        if (!TrackSession(*session)) complete = false;
     }
     // A transient failure to read an entry doesn't mean a session has ended.
-    if (!complete) return true;
+    if (!complete) return ScanResult::Partial;
     const auto ended = std::remove_if(g_sessions.begin(), g_sessions.end(), [](Session& session) {
         if (session.seen) return false;
         session.ApplyPan(0);
         return true;
     });
     g_sessions.erase(ended, g_sessions.end());
-    return true;
+    return ScanResult::Complete;
 }
 
 void QueuePositionUpdate() {
@@ -400,7 +411,7 @@ void CALLBACK DragChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG, LONG, D
     QueuePositionUpdate();
 }
 
-bool UpdatePositions(bool all, bool verify = false) {
+bool UpdatePositions(bool all) {
     bool ok = true;
     if (g_movePending) {
         KillTimer(g_owner, MoveTimer);
@@ -413,7 +424,7 @@ bool UpdatePositions(bool all, bool verify = false) {
         session.moved = false;
         if (!session.active && !all) continue;
         const int pan = g_owner ? PanForWindow(session) : 0;
-        const auto result = session.ApplyPan(pan, g_balance, verify && session.active && g_balance != 0);
+        const auto result = session.ApplyPan(pan, g_balance);
         if (result == ApplyResult::Failed && session.active) ok = false;
         if (result == ApplyResult::Changed && session.window && session.window == g_drag.window)
             g_drag.appliedPan = pan;
@@ -479,9 +490,15 @@ void Stop() {
     std::vector<Session>().swap(g_sessions);
 }
 
+// Keep baselines for sessions that survive sleep or an audio service reconnect.
+void Reopen() {
+    g_manager.reset();
+    for (auto& session : g_sessions) session.levels.Resume();
+}
+
 bool Refresh(IMMDevice* device, int balance, bool rescan) {
     g_balance = balance;
-    if (device && !g_owner && !balance && g_manager && !UpdatePositions(true)) return false;
+    if (device && !g_owner && !balance && !g_sessions.empty() && !UpdatePositions(true)) return false;
     if (!device || (!g_owner && !balance)) {
         ClearSessions();
         return !balance;
@@ -493,8 +510,8 @@ bool Refresh(IMMDevice* device, int balance, bool rescan) {
         return false;
     }
     ComString id(endpointId, CoTaskMemFree);
-    if (!g_manager || lstrcmpW(g_deviceId.get(), id.get()) != 0) {
-        ClearSessions();
+    if (g_deviceId && lstrcmpW(g_deviceId.get(), id.get()) != 0) ClearSessions();
+    if (!g_manager) {
         IAudioSessionManager2* manager = nullptr;
         if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
                                     reinterpret_cast<void**>(&manager)))) return false;
@@ -503,20 +520,28 @@ bool Refresh(IMMDevice* device, int balance, bool rescan) {
         rescan = true;
     }
 
-    if (rescan) {
-        if (!ScanSessions()) {
-            ClearSessions();
-            return false;
-        }
-        if (g_owner) TrackWindows(g_drag.finished ? g_drag.window : nullptr);
-    }
-    return UpdatePositions(true, rescan);
+    const auto scan = rescan ? ScanSessions() : ScanResult::Complete;
+    if (scan == ScanResult::Failed) return false;
+    if (rescan && g_owner) TrackWindows(g_drag.finished ? g_drag.window : nullptr);
+    // Apply healthy sessions before reporting a partial scan for a bounded retry.
+    const bool applied = UpdatePositions(true);
+    return applied && scan == ScanResult::Complete;
 }
 
-void UpdatePositions() {
+// External channel changes need no device or window enumeration.
+bool VerifyLevels() {
+    bool ok = true;
+    for (auto& session : g_sessions) {
+        if (!session.active || (!session.pan && !g_balance)) continue;
+        if (session.ApplyPan(session.pan, g_balance, true) == ApplyResult::Failed) ok = false;
+    }
+    return ok;
+}
+
+bool UpdatePositions() {
     const bool rematch = std::exchange(g_rematch, false) || g_drag.finished;
     if (rematch) TrackWindows(g_drag.finished ? g_drag.window : nullptr);
-    UpdatePositions(rematch);
+    return UpdatePositions(rematch);
 }
 
 void DisplayChanged() {

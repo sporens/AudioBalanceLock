@@ -4,6 +4,7 @@
 #include "playback_route.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
 #include <audiopolicy.h>
 #include <algorithm>
 #include <atomic>
@@ -18,9 +19,16 @@ namespace {
 // Distinguish our own endpoint writes from external mute notifications.
 constexpr GUID muteContext{0xf2182634, 0x7340, 0x486c, {0x80, 0xf8, 0xad, 0x2e, 0x58, 0x31, 0x71, 0x64}};
 
-// All capture endpoints signal the same pair. No per-device worker threads
-// or wait handle limit, and callbacks retain the handles across teardown.
+// LLVM-MinGW declares PKEY_AudioEngine_DeviceFormat but omits its library definition.
+constexpr PROPERTYKEY deviceFormat = {
+    {0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0
+};
+std::atomic<bool> channelsPending{false};
+std::atomic<bool> outputRebound{false};
+
+// Each group shares wake handles. Callbacks retain the handles across teardown.
 struct Signals {
+    std::atomic<HWND> playbackWindow{nullptr};
     HANDLE reconnect = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE refresh = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ~Signals() {
@@ -41,6 +49,7 @@ class Listener final : public IMMNotificationClient, public IAudioEndpointVolume
     };
     std::atomic<Pending*> pending{nullptr};
 public:
+    std::atomic<bool> sessionsDirty{true};
     std::atomic<int> lastMute{-1};
     std::atomic<bool> externalMute{false};
     std::atomic<bool> externalUnmute{false};
@@ -91,7 +100,13 @@ public:
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { SetEvent(reconnect); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { SetEvent(reconnect); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { SetEvent(reconnect); return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY key) override {
+        if (IsEqualPropertyKey(key, deviceFormat) || IsEqualPropertyKey(key, PKEY_Device_DriverVersion)) {
+            outputRebound = true;
+            SetEvent(refresh);
+        }
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA data) override {
         if (data) {
             const int muted = !!data->bMuted;
@@ -114,18 +129,30 @@ public:
         item->control.reset(session);
         item->next = pending.load();
         while (!pending.compare_exchange_weak(item->next, item)) {}
+        sessionsDirty = true;
         SetEvent(refresh);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnStateChanged(AudioSessionState) override { SetEvent(refresh); return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnStateChanged(AudioSessionState) override {
+        sessionsDirty = true;
+        SetEvent(refresh);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnSessionDisconnected(AudioSessionDisconnectReason reason) override {
+        sessionsDirty = true;
         SetEvent(reason == DisconnectReasonServerShutdown ? reconnect : refresh);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDisplayNameChanged(LPCWSTR, LPCGUID) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnIconPathChanged(LPCWSTR, LPCGUID) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnSimpleVolumeChanged(float, BOOL, LPCGUID) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnChannelVolumeChanged(DWORD, float*, DWORD, LPCGUID) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnChannelVolumeChanged(DWORD count, float*, DWORD, LPCGUID context) override {
+        if (count != 2 || (context && IsEqualGUID(*context, SessionChange))) return S_OK;
+        const HWND window = signals->playbackWindow.load();
+        if (window && !channelsPending.exchange(true) && !PostMessageW(window, ChannelsChanged, 0, 0))
+            channelsPending = false;
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnGroupingParamChanged(LPCGUID, LPCGUID) override { return S_OK; }
 };
 
@@ -235,6 +262,7 @@ struct Endpoint {
     ComPtr<IAudioSessionManager2> manager;
     std::vector<ComPtr<IAudioSessionControl>> controls;
     size_t tracked = 0;
+    std::vector<DWORD> playbackPids;
 
     int mute = -1;
 
@@ -470,9 +498,11 @@ struct Playback {
         }
         std::vector<PlayingOutput> active;
         for (auto& endpoint : outputs) {
-            std::vector<DWORD> pids;
-            endpoint->RefreshSessions(&pids);
-            if (!pids.empty()) active.push_back({endpoint->deviceId, std::move(pids)});
+            if (endpoint->events.sessionsDirty.exchange(false)) {
+                endpoint->playbackPids.clear();
+                endpoint->RefreshSessions(&endpoint->playbackPids);
+            }
+            if (!endpoint->playbackPids.empty()) active.push_back({endpoint->deviceId, endpoint->playbackPids});
         }
         std::lock_guard<std::mutex> guard(routeLock);
         playing.swap(active);
@@ -490,6 +520,7 @@ bool Watch(HWND window, Listener& events) {
     Inputs inputs;
     if (!inputs.signals->refresh || !inputs.signals->reconnect) return false;
     Playback playback;
+    playback.signals->playbackWindow = window;
     if (!playback.signals->refresh || !playback.signals->reconnect) return false;
     // One worker sleeps until a device, mute or session notification arrives.
     enum Signal {
@@ -611,7 +642,10 @@ bool Watch(HWND window, Listener& events) {
                 PostMessageW(window, MicChangedMessage, binding, MicStatus(capture, mute));
             }
         }
-        if (wake == DevicesChanged || wake == OutputLost) playback.Bind(*devices);
+        if (wake == DevicesChanged || wake == OutputLost) {
+            playback.Bind(*devices);
+            outputRebound = true;
+        }
         if (wake == DevicesChanged || wake == OutputChanged || wake == OutputLost || wake == SessionsChanged) {
             playback.Refresh(*devices);
             NotifyPlayback(window);
@@ -621,6 +655,7 @@ bool Watch(HWND window, Listener& events) {
                             playback.signals->refresh, playback.signals->reconnect};
         wake = WaitForMultipleObjects(ARRAYSIZE(signals), signals, FALSE, INFINITE);
     }
+    playback.signals->playbackWindow = nullptr;
     devices->UnregisterEndpointNotificationCallback(&events);
     return wake == StopWorker;
 }
@@ -684,8 +719,13 @@ void SetAutoMute(bool enabled) {
     if (autoMute.exchange(enabled) != enabled && autoMuteChanged) SetEvent(autoMuteChanged);
 }
 
-void AcknowledgePlayback() {
+void AcknowledgeChannels() {
+    channelsPending = false;
+}
+
+bool AcknowledgePlayback() {
     playbackPending = false;
+    return outputRebound.exchange(false);
 }
 
 std::wstring ActiveOutput(DWORD foreground, const std::wstring& current, bool& multiple, std::wstring& fallback) {

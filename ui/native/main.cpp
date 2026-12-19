@@ -40,14 +40,7 @@ struct BalanceMethod {
     bool session = false;
     bool tested = false;
 
-    static BalanceMethod ForOutput(const std::wstring& id, IAudioEndpointVolume& volume) {
-        const auto saved = g_settings.linkedChannels.find(id);
-        UINT count = 0;
-        if (saved == g_settings.linkedChannels.end() || FAILED(volume.GetChannelCount(&count)) || count != 2)
-            return {};
-        return {saved->second, true};
-    }
-
+    static BalanceMethod ForOutput(const std::wstring& id, IMMDevice& device, IAudioEndpointVolume& volume);
     void Resolve(const std::wstring& id, IMMDevice& device, IAudioEndpointVolume& volume, float left, float right);
 };
 BalanceMethod g_method;
@@ -427,13 +420,82 @@ void Schedule(HWND owner) {
 }
 }
 
+int AbsoluteVolumeDisabled() {
+    DWORD disabled = 0, size = sizeof(disabled);
+    const auto status = RegGetValueW(HKEY_LOCAL_MACHINE,
+        L"SYSTEM\\CurrentControlSet\\Control\\Bluetooth\\Audio\\AVRCP\\CT", L"DisableAbsoluteVolume",
+        RRF_RT_REG_DWORD, nullptr, &disabled, &size);
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return 0;
+    return status == ERROR_SUCCESS ? (disabled ? 1 : 0) : -1;
+}
+
+// Only inspect capabilities at detection and device binding, never while scrolling.
+std::wstring OutputCapabilities(IMMDevice& device, IAudioEndpointVolume& volume) {
+    float low, high, increment;
+    DWORD support = 0;
+    if (FAILED(volume.GetVolumeRange(&low, &high, &increment)) || !std::isfinite(low)
+        || !std::isfinite(high) || !std::isfinite(increment) || increment <= 0 || low >= high
+        || FAILED(volume.QueryHardwareSupport(&support))) return {};
+    const int disabled = IsA2dpOutput(device) ? AbsoluteVolumeDisabled() : 0;
+    if (disabled < 0) return {};
+    std::wstring version;
+    IPropertyStore* raw = nullptr;
+    if (SUCCEEDED(device.OpenPropertyStore(STGM_READ, &raw))) {
+        const ComPtr<IPropertyStore> store(raw);
+        PROPVARIANT value{};
+        if (SUCCEEDED(store->GetValue(PKEY_Device_DriverVersion, &value)) && value.vt == VT_LPWSTR
+            && value.pwszVal) version = value.pwszVal;
+        PropVariantClear(&value);
+        if (version.size() > 48 || version.find_first_not_of(L"0123456789.") != std::wstring::npos)
+            version.clear();
+    }
+    return std::to_wstring(low) + L"," + std::to_wstring(high) + L"," + std::to_wstring(increment)
+        + L"," + std::to_wstring(support) + L"," + std::to_wstring(disabled) + L"," + version;
+}
+
+BalanceMethod BalanceMethod::ForOutput(const std::wstring& id, IMMDevice& device, IAudioEndpointVolume& volume) {
+    const auto saved = g_settings.linkedChannels.find(id);
+    UINT count = 0;
+    if (saved == g_settings.linkedChannels.end() || FAILED(volume.GetChannelCount(&count)) || count != 2)
+        return {};
+    auto& detection = saved->second;
+    const auto current = OutputCapabilities(device, volume);
+    if (!detection.Matches(current)) {
+        g_settings.linkedChannels.erase(saved);
+        BalanceSave::Schedule(g_speaker.data.hWnd);
+        return {};
+    }
+    if (detection.capabilities.empty() && !current.empty()) {
+        detection.capabilities = current;
+        BalanceSave::Schedule(g_speaker.data.hWnd);
+    }
+    return {detection.linked, true};
+}
+
+struct PendingUndo {
+    std::wstring id;
+    ChannelProbe::Recovery recovery;
+    ULONGLONG started = 0;
+
+    void TryRestore(const std::wstring& output, IAudioEndpointVolume& volume) {
+        if (!recovery.pending || id != output) return;
+        ChannelLevels channels{volume};
+        UINT count = 0;
+        if (GetTickCount64() - started > 15000) recovery.pending = false;
+        else if (SUCCEEDED(volume.GetChannelCount(&count)) && count == 2) recovery.Restore(channels);
+    }
+};
+PendingUndo g_undo;
+
 void BalanceMethod::Resolve(const std::wstring& id, IMMDevice& device, IAudioEndpointVolume& volume,
                             float left, float right) {
     if (tested || !BalancePosition(left, right)) return;
     UINT count = 0;
     if (FAILED(volume.GetChannelCount(&count)) || count != 2) return;
     ChannelLevels channels{volume};
-    const auto result = ChannelProbe::Measure(channels);
+    ChannelProbe::Recovery recovery;
+    const auto result = ChannelProbe::Measure(channels, &recovery);
+    if (recovery.pending) g_undo = {id, recovery, GetTickCount64()};
     tested = result != ChannelProbe::Result::AtMinimum;
     if (result == ChannelProbe::Result::AtMinimum) return;
     if (result != ChannelProbe::Result::Unknown) {
@@ -441,19 +503,14 @@ void BalanceMethod::Resolve(const std::wstring& id, IMMDevice& device, IAudioEnd
         session = result != ChannelProbe::Result::Independent;
         if ((result == ChannelProbe::Result::Linked || result == ChannelProbe::Result::Independent)
             && !id.empty() && id != L"default") {
-            g_settings.linkedChannels[id] = session;
+            g_settings.linkedChannels[id] = {session, OutputCapabilities(device, volume)};
             BalanceSave::Schedule(g_speaker.data.hWnd);
         }
         return;
     }
     // Fall back to adapter identity only when the driver cannot demonstrate a step.
     // Windows exposes an opt-out, not the negotiated AVRCP state of each headset.
-    DWORD disabled = 0, size = sizeof(disabled);
-    const auto status = RegGetValueW(HKEY_LOCAL_MACHINE,
-        L"SYSTEM\\CurrentControlSet\\Control\\Bluetooth\\Audio\\AVRCP\\CT", L"DisableAbsoluteVolume",
-        RRF_RT_REG_DWORD, nullptr, &disabled, &size);
-    if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND &&
-        (status != ERROR_SUCCESS || disabled)) return;
+    if (AbsoluteVolumeDisabled() != 0) return;
     session = IsA2dpOutput(device);
 }
 
@@ -657,14 +714,25 @@ struct BalancePreview {
 
 BalancePreview g_preview;
 
+constexpr UINT_PTR kSessionRetry = 5;
+bool g_retryPending = false;
+void ScheduleSessionRetry() {
+    if (!g_retryPending)
+        g_retryPending = SetTimer(g_speaker.data.hWnd, kSessionRetry, 250, nullptr) != 0;
+}
+
 // A temporary Bluetooth preview owns the session gains until Apply or Cancel.
-void RefreshSessions() {
-    if (g_preview.adjusting && g_preview.method.session) {
-        WindowBalance::Refresh(g_preview.endpoint.get(),
-            BalancePosition(g_preview.previewLeft, g_preview.previewRight));
-    } else {
-        const auto& output = g_settings.output;
-        WindowBalance::Refresh(g_currentDevice, g_method.session ? BalancePosition(output.left, output.right) : 0);
+// Retry a failed refresh once. Further recovery waits for a real device/session event.
+void RefreshSessions(bool retry = true) {
+    const bool preview = g_preview.adjusting && g_preview.method.session;
+    const auto& output = g_settings.output;
+    const int balance = preview ? BalancePosition(g_preview.previewLeft, g_preview.previewRight)
+        : g_method.session ? BalancePosition(output.left, output.right) : 0;
+    if (!WindowBalance::Refresh(preview ? g_preview.endpoint.get() : g_currentDevice, balance)) {
+        if (retry) ScheduleSessionRetry();
+    } else if (g_retryPending) {
+        KillTimer(g_speaker.data.hWnd, kSessionRetry);
+        g_retryPending = false;
     }
 }
 
@@ -674,18 +742,15 @@ void RefreshBalanceTip(bool registering = false) {
     if (!g_speaker.added && !registering) return;
     float left = 0, right = 0;
     BOOL muted = FALSE;
-    const bool available = g_endpointVolume &&
-        SUCCEEDED(g_endpointVolume->GetChannelVolumeLevelScalar(0, &left)) &&
-        SUCCEEDED(g_endpointVolume->GetChannelVolumeLevelScalar(1, &right));
-    if (available) g_endpointVolume->GetMute(&muted);
+    // Session balance uses the software ratio. The two device readings are redundant.
+    const bool available = g_endpointVolume && SUCCEEDED(g_endpointVolume->GetMute(&muted)) &&
+        (g_method.session || (SUCCEEDED(g_endpointVolume->GetChannelVolumeLevelScalar(0, &left)) &&
+                              SUCCEEDED(g_endpointVolume->GetChannelVolumeLevelScalar(1, &right))));
     const int position = g_preview.targetsLockedDevice && g_preview.adjusting
         ? BalancePosition(g_preview.previewLeft, g_preview.previewRight)
         : BalancePosition(g_settings.output.left, g_settings.output.right);
     auto label = g_outputName.empty() ? std::wstring(L"Balance") : g_outputName.substr(0, 90);
-    if (g_method.session) {
-        label = label.substr(0, 78) + L" · Session balance";
-        left = right = 0; // Show the software ratio even when hardware channels match.
-    }
+    if (g_method.session) label = label.substr(0, 78) + L" · Session balance";
     const auto tip = available ? BalanceTip(position, left, right, muted != FALSE, label)
                                : label + L"\nStereo output unavailable";
     if (tip == g_speaker.data.szTip) return;
@@ -796,15 +861,17 @@ BalanceResult ApplyPreviewBalance() {
                              g_preview.rearChannel, g_preview.rearBalance, g_preview.fade);
 }
 
-void RefreshAudioEndpoint(HWND owner) {
+void RefreshAudioEndpoint(HWND owner, bool rebind = false) {
     const auto& id = Route(g_settings.mode);
     const auto device = id.empty() ? ComPtr<IMMDevice>{} : FindActiveEndpoint(id);
-    if (SameEndpoint(device.get(), g_currentDevice) && CanSetBalance(g_endpointVolume)) {
+    if (!rebind && SameEndpoint(device.get(), g_currentDevice) && CanSetBalance(g_endpointVolume)) {
         RefreshSessions();
         return;
     }
 
-    WindowBalance::Refresh(nullptr, 0);
+    const bool reopening = rebind && device && SameEndpoint(device.get(), g_currentDevice);
+    if (reopening) WindowBalance::Reopen();
+    else WindowBalance::Refresh(nullptr, 0);
     CleanupAudio();
     TrayWheel::wheel = {};
     g_outputName = device ? OutputName(device.get()) : L"";
@@ -812,7 +879,11 @@ void RefreshAudioEndpoint(HWND owner) {
     if (!device) return;
 
     const auto volume = OpenEndpointVolume(*device);
-    if (!CanSetBalance(volume.get())) return;
+    if (!CanSetBalance(volume.get())) {
+        if (reopening) WindowBalance::Refresh(nullptr, 0);
+        return;
+    }
+    g_undo.TryRestore(id, *volume);
     OutputBalance initial;
     initial.deviceId = id;
     const bool previewed = g_preview.adjusting && SameEndpoint(g_preview.endpoint.get(), device.get());
@@ -828,7 +899,7 @@ void RefreshAudioEndpoint(HWND owner) {
     const bool known = g_settings.Profile(id) != nullptr;
     g_settings.SwitchOutput(initial);
     AdoptAudioEndpoint(device.get(), volume.get(), callback);
-    g_method = previewed ? g_preview.method : BalanceMethod::ForOutput(id, *volume);
+    g_method = previewed ? g_preview.method : BalanceMethod::ForOutput(id, *device, *volume);
     g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint.get(), device.get());
     RefreshSessions();
     if (g_method.session) return;
@@ -836,6 +907,10 @@ void RefreshAudioEndpoint(HWND owner) {
         ? ApplyPreviewBalance()
         : known ? RestoreBalance() : BalanceResult::Unchanged;
     if (result == BalanceResult::Failed) {
+        if (g_method.session) {
+            ScheduleSessionRetry();
+            return;
+        }
         CleanupAudio();
         g_preview.targetsLockedDevice = false;
     }
@@ -878,6 +953,7 @@ bool PrepareBalancePreview(const OutputDevice& device) {
     if (!endpoint) return false;
     auto volume = OpenEndpointVolume(*endpoint);
     if (!volume) return false;
+    g_undo.TryRestore(device.id, *volume);
     g_preview.deviceId = device.id;
     g_preview.mode = device.mode;
     g_preview.endpoint = std::move(endpoint);
@@ -891,7 +967,7 @@ bool PrepareBalancePreview(const OutputDevice& device) {
 
     g_preview.targetsLockedDevice = SameEndpoint(g_preview.endpoint.get(), g_currentDevice);
     g_preview.method = g_preview.targetsLockedDevice ? g_method
-        : BalanceMethod::ForOutput(device.id, *g_preview.volume);
+        : BalanceMethod::ForOutput(device.id, *g_preview.endpoint, *g_preview.volume);
     g_preview.rearChannel = FindRearPair(g_preview.endpoint.get(), g_preview.volume.get());
     if (g_preview.rearChannel >= 0 &&
         (FAILED(g_preview.volume->GetChannelVolumeLevelScalar(g_preview.rearChannel, &g_preview.originalRearLeft))
@@ -913,7 +989,7 @@ void PreviewBalance(const OutputDevice* device, int position, int rearBalance, i
     g_preview.rearBalance = rearBalance;
     g_preview.fade = fade;
     g_preview.adjusting = true;
-    ApplyPreviewBalance();
+    if (ApplyPreviewBalance() == BalanceResult::Failed && g_preview.method.session) ScheduleSessionRetry();
     if (g_preview.targetsLockedDevice) RefreshBalanceTip();
 }
 
@@ -1558,17 +1634,30 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_DISPLAYCHANGE) WindowBalance::DisplayChanged();
     if (msg == WM_TIMER && wParam == WindowBalance::MoveTimer) {
-        WindowBalance::UpdatePositions();
+        if (!WindowBalance::UpdatePositions()) ScheduleSessionRetry();
+        return 0;
+    }
+    if (msg == AudioMonitor::ChannelsChanged) {
+        AudioMonitor::AcknowledgeChannels();
+        if (!WindowBalance::VerifyLevels()) ScheduleSessionRetry();
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == kSessionRetry) {
+        KillTimer(hwnd, kSessionRetry);
+        g_retryPending = false;
+        WindowBalance::Reopen();
+        RefreshSessions(false);
         return 0;
     }
     if (msg == AudioMonitor::PlaybackChanged || msg == kForegroundChanged) {
-        if (msg == AudioMonitor::PlaybackChanged) AudioMonitor::AcknowledgePlayback();
+        const bool rebind = msg == AudioMonitor::PlaybackChanged && AudioMonitor::AcknowledgePlayback();
         const bool changed = UpdateRoute();
         if (!changed && msg == kForegroundChanged) return 0;
         if (changed && g_preview.volume && g_preview.mode != OutputMode::Fixed &&
             g_preview.deviceId != Route(g_preview.mode))
             EndBalancePreview(true);
-        RefreshAudioEndpoint(hwnd);
+        if (msg == AudioMonitor::PlaybackChanged || g_settings.mode == OutputMode::Automatic)
+            RefreshAudioEndpoint(hwnd, rebind);
         RefreshBalanceTip();
         if (changed && !g_balanceDevices.empty()) g_outputChanged(0);
         return 0;
@@ -1599,8 +1688,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_micChanged();
         return 0;
     }
-    if (msg == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
+    if (msg == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC) {
+        g_undo = {};
         AudioMonitor::Reconnect();
+    }
     if (msg == WM_DISPLAYCHANGE) {
         RefreshMuteGlow(true);
         if (g_settings.tray.micRing) g_micChanged();
@@ -1729,6 +1820,7 @@ BALANCE_EXPORT int RunBalanceTray(BOOL startedWithWindows, ShowPopupCallback sho
     g_speaker.SetVisible(false);
     g_microphone.SetVisible(false);
     if (g_microphone.data.hIcon) DestroyIcon(g_microphone.data.hIcon);
+    KillTimer(hwnd, kSessionRetry);
     WindowBalance::Stop();
     CleanupAudio();
     g_deviceEnumerator.reset();

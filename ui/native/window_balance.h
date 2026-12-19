@@ -13,7 +13,9 @@ bool Start(HWND owner, int panStrength, MoveNotice showMoveNotice);
 void StopTracking();
 void Stop();
 bool Refresh(IMMDevice* device, int balance, bool rescan = true);
-void UpdatePositions();
+void Reopen();
+bool VerifyLevels();
+bool UpdatePositions();
 void DisplayChanged();
 
 }

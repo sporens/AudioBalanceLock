@@ -16,6 +16,9 @@ constexpr UINT PlaybackChanged = WM_APP + 6;
 constexpr UINT MuteFailed = WM_APP + 7;
 constexpr UINT MuteWatchFailed = WM_APP + 8;
 constexpr UINT MonitorStopped = WM_APP + 9;
+constexpr UINT ChannelsChanged = WM_APP + 13;
+inline constexpr GUID SessionChange = {0xf1079574, 0xfcbb, 0x4d1d, {0x9b, 0xa6, 0x34, 0x4b, 0x13, 0x57, 0x2a, 0x1b}};
+void AcknowledgeChannels();
 bool Start(HWND window);
 UINT PendingPrompt();
 int PromptProcesses(UINT token, DWORD* ids, int capacity);
@@ -25,7 +28,7 @@ void SetAllMicrophones(bool enabled);
 void SetAutoMute(bool enabled);
 void SetUnmutePrompts(bool enabled);
 std::wstring ActiveOutput(DWORD foreground, const std::wstring& current, bool& multiple, std::wstring& fallback);
-void AcknowledgePlayback();
+bool AcknowledgePlayback();
 void Reconnect();
 void Stop();
 }

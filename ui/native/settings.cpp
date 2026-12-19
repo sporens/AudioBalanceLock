@@ -17,11 +17,14 @@ void ReadOption(const std::wstring& line, Settings& settings) {
     const auto name = line.substr(0, separator);
     std::wistringstream value(line.substr(separator + 1));
     if (name == L"linkedChannels") {
-        std::wstring id, linked;
-        wchar_t extra;
-        if (value >> id >> linked && !(value >> extra) && id != L"default" &&
-            (linked == L"0" || linked == L"1"))
-            settings.linkedChannels[id] = linked == L"1";
+        std::wstring id, linked, capabilities;
+        if (!(value >> id >> linked) || id == L"default" || (linked != L"0" && linked != L"1")) return;
+        if (value >> capabilities) {
+            wchar_t extra;
+            if (capabilities.size() > 160 || capabilities.find_first_not_of(L"0123456789.,-") != std::wstring::npos
+                || (value >> extra)) return;
+        }
+        settings.linkedChannels[id] = {linked == L"1", capabilities};
         return;
     }
     if (name == L"outputProfile") {
@@ -137,9 +140,10 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& settings) {
             saved = fwprintf(file, L"outputProfile=%ls %f %f %d %d\n", id.c_str(), profile.left,
                              profile.right, profile.rearBalance, profile.fade) >= 0;
         }
-        for (const auto& [id, linked] : settings.linkedChannels) {
+        for (const auto& [id, detection] : settings.linkedChannels) {
             if (!saved) break;
-            saved = fwprintf(file, L"linkedChannels=%ls %d\n", id.c_str(), linked ? 1 : 0) >= 0;
+            saved = fwprintf(file, L"linkedChannels=%ls %d%ls%ls\n", id.c_str(), detection.linked ? 1 : 0,
+                             detection.capabilities.empty() ? L"" : L" ", detection.capabilities.c_str()) >= 0;
         }
         saved = saved && fflush(file) == 0 && _commit(_fileno(file)) == 0;
         if (fclose(file) != 0) saved = false;

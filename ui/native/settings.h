@@ -35,12 +35,22 @@ struct TrayPreferences {
 
 enum class OutputMode { Automatic, WindowsDefault, Fixed };
 
+struct ChannelDetection {
+    bool linked = false;
+    std::wstring capabilities;
+
+    // Older profiles have no capability snapshot. Adopt the first valid one.
+    bool Matches(const std::wstring& current) const {
+        return capabilities.empty() || current.empty() || capabilities == current;
+    }
+};
+
 struct Settings {
     OutputMode mode = OutputMode::Automatic;
     OutputBalance output;
     std::map<std::wstring, OutputBalance> otherOutputs;
     // A preview can establish the channel layout even if its balance is cancelled.
-    std::map<std::wstring, bool> linkedChannels;
+    std::map<std::wstring, ChannelDetection> linkedChannels;
 
     TrayPreferences tray;
     int windowPanStrength = 75;

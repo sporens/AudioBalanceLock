@@ -25,6 +25,22 @@ inline void TestSessionBalance() {
     assert((audio == Stereo{0.4f, 0.2f}));
     assert(state.Apply(audio, Gains(50, 0), write));
     assert((audio == Stereo{0.4f, 0.4f}));
+    assert(!state.NeedsRead(Gains(50, 0)));
+    // A session can survive sleep with either retained or reset channel levels.
+    state.Resume();
+    assert(state.NeedsRead(Gains(50, 0)));
+    const int before = writes;
+    assert(state.Apply(audio, Gains(50, 0), write) && writes == before);
+    audio = {0.8f, 0.4f};
+    state.Resume();
+    assert(state.Apply(audio, Gains(50, 0), write) && writes == before + 1);
+    assert((audio == Stereo{0.4f, 0.4f}));
+    // A failed write must be retried even when the requested gains stay unchanged.
+    audio = {0.8f, 0.4f};
+    assert(!state.Apply(audio, Gains(50, 0), [](Stereo) { return false; }));
+    assert(state.NeedsRead(Gains(50, 0)));
+    assert(state.Apply(audio, Gains(50, 0), write) && !state.NeedsRead(Gains(50, 0)));
+    assert((audio == Stereo{0.4f, 0.4f}));
     assert(!state.Apply(audio, Gains(-100, 0), [](Stereo) { return false; }));
     assert(state.Apply(audio, Gains(100, 0), write));
     assert((audio == Stereo{0, 0.4f}));

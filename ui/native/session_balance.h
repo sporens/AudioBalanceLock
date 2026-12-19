@@ -37,6 +37,15 @@ struct Levels {
     Stereo original{};
     Stereo applied{};
     Stereo gains{1, 1};
+    bool needsCheck = false;
+
+    bool NeedsRead(Stereo target) const {
+        return needsCheck || target != gains;
+    }
+
+    void Resume() {
+        if (gains != Stereo{1, 1}) needsCheck = true;
+    }
 
     template<class Write>
     bool Apply(Stereo current, Stereo target, Write write) {
@@ -48,7 +57,11 @@ struct Levels {
             next[i] = baseline[i] * target[i];
         }
         const bool changed = next != current;
-        if (changed && !write(next)) return false;
+        if (changed && !write(next)) {
+            needsCheck = true;
+            return false;
+        }
+        needsCheck = false;
         original = baseline;
         applied = next;
         gains = target;
