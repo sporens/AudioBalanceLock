@@ -383,6 +383,9 @@ static_assert(!AllowUnmute(3, 4, 1, false)); // Switched while the command was q
 static_assert(!AllowUnmute(3, 3, -1, false));
 static_assert(!AllowUnmute(3, 3, 1, true));
 static_assert(StatusMute(MicStatus(Capture::Unknown, -1)) == -1);
+static_assert(StatusMute(MicStatus(Capture::Active, 0, true)) == 0);
+static_assert(StatusUnconfirmed(MicStatus(Capture::Idle, -1, true)));
+static_assert(!StatusUnconfirmed(MicStatus(Capture::Active, 1)));
 static_assert(StatusCapture(MicStatus(Capture::Active, 1)) == Capture::Active);
 
 struct Inputs {
@@ -529,13 +532,21 @@ bool Watch(HWND window, Listener& events) {
     MasterMute master{autoMute.load() ? 1 : -1};
     std::wstring lastInput;
     bool warnedSubscription = false;
-    int failedTarget = -1;
+    MuteRecovery recovery;
+    bool missing = false;
+    bool warnedMute = false;
     DWORD wake = DevicesChanged;
     while (wake != StopWorker && wake != WAIT_FAILED) {
         const UINT oldPrompt = pendingPrompt.load();
         // Rebinding can reset previousCapture before the new inputs are read.
         const Capture lastCapture = previousCapture;
-        if (wake == DevicesChanged || wake == MicLost) {
+        const bool retry = wake == WAIT_TIMEOUT;
+        if (retry) recovery.OnTimeout();
+        if ((wake == DevicesChanged || wake == MicLost) && !recovery.Pending()) recovery.Reset();
+        // Only write to inputs that still need muting. Reopen stale controls
+        // on the final attempt, or sooner if Windows hasn't exposed them yet.
+        if (wake == DevicesChanged || wake == MicLost ||
+            (retry && (missing || inputs.list.empty() || recovery.LastAttempt()))) {
             pendingPrompt = 0;
             binding = binding == NoCommand - 1 ? 1 : binding + 1;
             const bool multiple = allMicrophones.load();
@@ -551,10 +562,8 @@ bool Watch(HWND window, Listener& events) {
                 lastInput.clear();
             }
             inputs.Bind(*devices, multiple);
-            bool missing = inputs.incomplete;
+            missing = inputs.incomplete;
             for (const auto& mic : inputs.list) missing |= !mic->volumeSubscribed;
-            if (missing && !warnedSubscription) PostMessageW(window, MuteWatchFailed, 0, 0);
-            warnedSubscription = missing;
         }
         if (wake == AutoMuteChanged && autoMute.load()) {
             master.target = 1;
@@ -562,7 +571,7 @@ bool Watch(HWND window, Listener& events) {
             UINT stale = binding;
             requestedMute.compare_exchange_strong(stale, NoCommand);
         }
-        if (wake == DevicesChanged || wake == MicLost || wake == MicChanged ||
+        if (retry || wake == DevicesChanged || wake == MicLost || wake == MicChanged ||
             wake == AutoMuteChanged || wake == Command) {
             bool outsideMute = false, outsideUnmute = false;
             const auto capture = inputs.Read(outsideMute, outsideUnmute);
@@ -585,6 +594,10 @@ bool Watch(HWND window, Listener& events) {
             if (wake == Command) {
                 const UINT request = requestedMute.exchange(NoCommand);
                 UINT answer = acceptedPrompt.exchange(0);
+                if (request == 0) {
+                    recovery.Reset();
+                    warnedMute = false;
+                }
                 if (request == 0 || AllowUnmute(request, binding, mute, idleMute || outsideMute)) {
                     release = request != 0;
                     master.target = request == 0 ? 1 : 0;
@@ -595,21 +608,22 @@ bool Watch(HWND window, Listener& events) {
                 }
             }
 
-            if (!inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, master.target, release)) {
-                if (failedTarget != master.target || wake == Command) {
-                    failedTarget = master.target;
-                    PostMessageW(window, MuteFailed, master.target, 0);
-                }
-                // Never retry an unsuccessful unmute on a future device.
-                if (master.target == 0) {
-                    master.target = 1;
-                    if (!inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, 1, false)) {
-                        failedTarget = 1;
-                        PostMessageW(window, MuteFailed, 1, 0);
-                    }
-                }
-            } else failedTarget = -1;
+            const bool applied = inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all,
+                                               inputs.defaultId, master.target, release);
+            if (!applied && release) {
+                // Consent is single-use. Retry protection only, never an unmute.
+                PostMessageW(window, MuteFailed, 0, 0);
+                master.target = 1;
+                inputs.group.Apply(inputs.list, inputs.incomplete, inputs.all, inputs.defaultId, 1, false);
+            }
             mute = MicrophoneGroup::MuteState(inputs.list, inputs.incomplete);
+            const bool unconfirmed = master.target == 1 && mute != 1;
+            recovery.Update(GetTickCount64(), master.target == 1, mute, missing);
+
+            // Report the actual state during recovery. Only show a dialog if
+            // the device still hasn't settled after the last automatic attempt.
+            const bool failed = unconfirmed && !recovery.Pending() && (!inputs.list.empty() || inputs.incomplete);
+            const bool watchFailed = missing && !recovery.Pending() && !failed;
             if (mute != 1) pendingPrompt = 0;
             if (master.target != 1 || !promptsEnabled) lastAttempt = 0;
             bool askAttempt = false;
@@ -632,8 +646,13 @@ bool Watch(HWND window, Listener& events) {
                 oldPrompt != pendingPrompt.load()) {
                 previousCapture = capture;
                 previousMute = mute;
-                PostMessageW(window, MicChangedMessage, binding, MicStatus(capture, mute));
+                PostMessageW(window, MicChangedMessage, binding,
+                             MicStatus(capture, mute, unconfirmed && !inputs.list.empty()));
             }
+            if (failed && !warnedMute) PostMessageW(window, MuteFailed, 1, 0);
+            if (watchFailed && !warnedSubscription) PostMessageW(window, MuteWatchFailed, 0, 0);
+            warnedMute = failed || (warnedMute && unconfirmed);
+            warnedSubscription = watchFailed;
         }
         if (wake == DevicesChanged || wake == OutputLost) {
             playback.Bind(*devices);
@@ -646,7 +665,8 @@ bool Watch(HWND window, Listener& events) {
         HANDLE signals[] = {events.stop, events.reconnect, events.refresh,
                             inputs.signals->refresh, inputs.signals->reconnect, autoMuteChanged, muteCommand,
                             playback.signals->refresh, playback.signals->reconnect};
-        wake = WaitForMultipleObjects(ARRAYSIZE(signals), signals, FALSE, INFINITE);
+        const DWORD timeout = recovery.Pending() ? recovery.Timeout(GetTickCount64()) : INFINITE;
+        wake = WaitForMultipleObjects(ARRAYSIZE(signals), signals, FALSE, timeout);
     }
     playback.signals->playbackWindow = nullptr;
     devices->UnregisterEndpointNotificationCallback(&events);

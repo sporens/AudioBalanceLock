@@ -5,12 +5,13 @@
 enum class Capture { Unknown, Idle, Active };
 
 namespace AudioMonitor {
-// wParam identifies the input binding. lParam packs capture and mute + 1.
-constexpr LPARAM MicStatus(Capture capture, int mute) {
-    return static_cast<LPARAM>(capture) | ((mute + 1) << 8);
+// wParam identifies the input binding. lParam packs capture, mute + 1 and lock status.
+constexpr LPARAM MicStatus(Capture capture, int mute, bool unconfirmed = false) {
+    return static_cast<LPARAM>(capture) | ((mute + 1) << 8) | (unconfirmed ? 0x400 : 0);
 }
 constexpr Capture StatusCapture(LPARAM status) { return static_cast<Capture>(status & 0xff); }
-constexpr int StatusMute(LPARAM status) { return static_cast<int>(status >> 8) - 1; }
+constexpr int StatusMute(LPARAM status) { return static_cast<int>((status >> 8) & 3) - 1; }
+constexpr bool StatusUnconfirmed(LPARAM status) { return (status & 0x400) != 0; }
 constexpr UINT MicChangedMessage = WM_APP + 5;
 constexpr UINT PlaybackChanged = WM_APP + 6;
 constexpr UINT MuteFailed = WM_APP + 7;

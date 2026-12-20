@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <string>
 
@@ -11,6 +12,33 @@ bool SetVerifiedMute(int& actual, int target, Write write, Read read) {
     actual = read();
     return accepted && actual == target;
 }
+
+// A failed mute can outlast device arrival. Use the audio worker's existing
+// wait so a command, device change or shutdown can interrupt the backoff.
+class MuteRecovery {
+    static constexpr unsigned delays[] = {50, 150, 300, 600};
+    static constexpr unsigned limit = sizeof(delays) / sizeof(delays[0]);
+    unsigned attempts = 0;
+    std::uint64_t due = 0;
+public:
+    void Reset() { attempts = 0; due = 0; }
+    bool Pending() const { return due != 0; }
+    bool LastAttempt() const { return attempts == limit; }
+    unsigned Timeout(std::uint64_t now) const {
+        if (!Pending()) return UINT32_MAX;
+        return now >= due ? 0 : static_cast<unsigned>(due - now);
+    }
+    void OnTimeout() { due = 0; }
+
+    void Update(std::uint64_t now, bool locked, int actual, bool missingSubscription) {
+        if (!locked || (actual == 1 && !missingSubscription)) {
+            Reset();
+            return;
+        }
+        // Unrelated events must not postpone the deadline or restart an exhausted budget.
+        if (!Pending() && !LastAttempt()) due = now + delays[attempts++];
+    }
+};
 
 // One snapshot per master mute cycle. Keep disconnected IDs until the cycle
 // ends so reconnecting a device cannot replace its original state.

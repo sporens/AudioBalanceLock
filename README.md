@@ -81,6 +81,8 @@ For a subtler effect, exit the app and change `windowPanStrength=75` in `bal.txt
 
 With auto-mute off, the app reads the current mute states at startup. If any monitored input is live, the tray shows an unslashed microphone. A new external mute on a monitored input engages the mute lock across the selected scope. While the lock is on, Audio Balance Lock corrects outside unmute attempts. Use the tray, the global shortcut, or **Unmute** in the prompt to release the lock.
 
+If Windows cannot confirm mute when an input connects, the app keeps the lock on and retries up to four times over about 1.1 seconds. The tray shows the reported state during recovery. If the tooltip says **microphone may be live**, check the microphone before speaking. A persistent failure triggers a warning. The app never retries an unmute.
+
 **A software mute lock cannot guarantee silence.** Audio can pass in the interval between an outside unmute and the notification that lets the app restore mute. The app cannot detect capture requests that Windows blocks before a session starts.
 
 | New recording on a muted microphone | External unmute attempt |

@@ -99,6 +99,7 @@ TrayEntry g_speaker, g_microphone;
 bool g_menuFromMic = false;
 Capture g_capture = Capture::Unknown;
 int g_micState = -1;
+bool g_muteUnconfirmed = false;
 UINT g_micBinding = 0;
 bool g_micDecorated = false;
 UINT g_taskbarCreated = 0;
@@ -1331,7 +1332,8 @@ bool ShowMicrophone(bool visible, bool changed = false) {
     if (!CurrentMicIcon()) return false;
     std::wstring tip = g_capture == Capture::Active ? L"Microphone in use" :
         g_capture == Capture::Idle ? L"Microphone idle" : L"Microphone activity unknown";
-    tip += g_micState < 0 ? L" - mute unavailable" : g_micState ? L" - muted" : L" - unmuted";
+    if (g_muteUnconfirmed) tip += L" - mute lock on, microphone may be live";
+    else tip += g_micState < 0 ? L" - mute unavailable" : g_micState ? L" - muted" : L" - unmuted";
     lstrcpyW(g_microphone.data.szTip, tip.c_str());
     if (!g_microphone.SetVisible(true, changed)) return false;
     // Defer until icon registration and any pending Settings save have completed.
@@ -1392,8 +1394,9 @@ BALANCE_EXPORT int MicOverlayState() {
     return OverlayState(g_settings.tray.icons, g_capture, g_micState, g_micDecorated);
 }
 
-void UpdateMicState(Capture capture, int state) {
-    if (capture == g_capture && state == g_micState) return;
+void UpdateMicState(Capture capture, int state, bool unconfirmed = false) {
+    if (capture == g_capture && state == g_micState && unconfirmed == g_muteUnconfirmed) return;
+    g_muteUnconfirmed = unconfirmed;
     g_capture = capture;
     g_micState = state;
     RefreshMuteGlow();
@@ -1677,14 +1680,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == AudioMonitor::MuteFailed) {
         const auto message = wParam
-            ? L"Windows could not mute every requested input. A microphone may still be live."
+            ? L"The mute lock is still on, but a microphone may be live. Windows could not confirm mute after several attempts. Check the microphone before speaking."
             : L"Windows could not unmute one or more microphones.";
         Warn(wParam ? L"Could not mute all microphones" : L"Could not unmute microphones", message, TRUE);
         return 0;
     }
     if (msg == AudioMonitor::MicChangedMessage) {
         g_micBinding = static_cast<UINT>(wParam);
-        UpdateMicState(AudioMonitor::StatusCapture(lParam), AudioMonitor::StatusMute(lParam));
+        UpdateMicState(AudioMonitor::StatusCapture(lParam), AudioMonitor::StatusMute(lParam),
+                       AudioMonitor::StatusUnconfirmed(lParam));
         g_micChanged();
         return 0;
     }

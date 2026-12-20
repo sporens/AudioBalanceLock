@@ -29,6 +29,55 @@ struct TestMic {
     }
 };
 
+void CheckMuteRecovery() {
+    for (bool all : {false, true}) {
+        MicrophoneGroup group;
+        TestMic headset{L"headset", 0}, laptop{L"laptop", 1};
+        std::vector<TestMic*> inputs{&headset};
+        if (all) inputs.push_back(&laptop);
+        MuteRecovery retry;
+        auto enforce = [&](unsigned now) {
+            group.Apply(inputs, false, all, headset.deviceId, 1, false);
+            retry.Update(now, true, MicrophoneGroup::MuteState(inputs, false), false);
+        };
+        // The first request fails, then the driver accepts a write without applying it.
+        headset.fails = true;
+        enforce(100);
+        assert(retry.Timeout(100) == 50 && headset.mute == 0);
+        retry.Update(140, true, 0, false);
+        assert(retry.Timeout(140) == 10 && retry.Timeout(150) == 0);
+        retry.OnTimeout();
+        headset.fails = false;
+        headset.ignoresWrite = true;
+        enforce(150);
+        assert(retry.Timeout(150) == 150 && headset.mute == 0);
+        retry.OnTimeout();
+        headset.ignoresWrite = false;
+        enforce(300);
+        assert(headset.mute == 1 && headset.writes == 3 && laptop.writes == 0);
+        assert(!retry.Pending() && retry.Timeout(300) == INFINITE);
+        // Recovery preserves the original live-device snapshot.
+        assert(group.Apply(inputs, false, all, headset.deviceId, 0, true));
+        assert(headset.mute == 0 && laptop.mute == 1);
+    }
+
+    MuteRecovery retry;
+    unsigned now = 0;
+    for (auto delay : {50u, 150u, 300u, 600u}) {
+        retry.Update(now, true, -1, true);
+        assert(retry.Timeout(now) == delay);
+        now += delay;
+        retry.OnTimeout();
+    }
+    retry.Update(now, true, 0, false);
+    assert(!retry.Pending() && retry.Timeout(now) == INFINITE);
+    retry.Update(now, true, 1, false);
+    retry.Update(now, true, 1, true);
+    assert(retry.Pending()); // Missing volume subscription even though mute is confirmed.
+    retry.Update(now, false, 0, true);
+    assert(!retry.Pending()); // Releasing the lock cancels any pending retry.
+}
+
 void CheckMicrophones() {
     MicrophoneGroup group;
     TestMic laptop{L"laptop", 0}, webcam{L"webcam", 1}, headset{L"headset", 0};
@@ -107,6 +156,7 @@ int main(int argc, char** argv) {
     TestChannelProbe();
     CheckPlayback();
     CheckMicrophones();
+    CheckMuteRecovery();
     BalanceWheel wheel;
     assert(wheel.Steps(30) == 0 && wheel.Steps(60) == 0 && wheel.Steps(30) == 1);
     assert(wheel.Steps(-90) == 0 && wheel.Steps(90) == 0);
