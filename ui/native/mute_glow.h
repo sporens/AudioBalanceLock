@@ -7,6 +7,47 @@
 namespace MuteGlow {
 inline std::vector<HWND> windows;
 constexpr wchar_t ClassName[] = L"AudioBalanceLock.MuteGlow";
+inline HWINEVENTHOOK reorderHook = nullptr;
+inline bool checkPending = false;
+constexpr UINT CheckOrder = WM_APP + 1;
+
+// Explorer can raise either taskbar above a topmost, nonactivating window.
+// Leave unrelated topmost windows alone and reuse the existing layered bitmap.
+inline bool TaskbarAbove(HWND glow) {
+    RECT bounds;
+    if (!GetWindowRect(glow, &bounds)) return false;
+    // Bound the walk in case other processes are changing the order concurrently.
+    HWND current = glow;
+    for (int i = 0; i < 256; ++i) {
+        current = GetWindow(current, GW_HWNDPREV);
+        if (!current) break;
+        wchar_t name[32];
+        if (!GetClassNameW(current, name, ARRAYSIZE(name)) ||
+            (lstrcmpW(name, L"Shell_TrayWnd") && lstrcmpW(name, L"Shell_SecondaryTrayWnd"))) continue;
+        RECT bar, overlap;
+        if (IsWindowVisible(current) && GetWindowRect(current, &bar) &&
+            IntersectRect(&overlap, &bounds, &bar)) return true;
+    }
+    return false;
+}
+
+inline LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message != CheckOrder) return DefWindowProcW(window, message, w, l);
+    checkPending = false;
+    for (HWND glow : windows) {
+        if (TaskbarAbove(glow))
+            SetWindowPos(glow, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+    return 0;
+}
+
+inline void CALLBACK Reordered(HWINEVENTHOOK hook, DWORD, HWND parent, LONG object, LONG, DWORD, DWORD) {
+    // Ignore child-control changes and coalesce desktop reorder bursts.
+    if (hook == reorderHook && object == OBJID_CLIENT && parent == GetDesktopWindow() &&
+        !checkPending && !windows.empty())
+        checkPending = PostMessageW(windows.front(), CheckOrder, 0, 0) != FALSE;
+}
 
 // A soft halo with a brighter core at the bottom. UpdateLayeredWindow
 // requires premultiplied BGRA, including zero colour at zero opacity.
@@ -78,6 +119,9 @@ inline BOOL CALLBACK AddMonitor(HMONITOR, HDC, LPRECT screen, LPARAM module) {
 }
 
 inline void Hide() {
+    if (reorderHook) UnhookWinEvent(reorderHook);
+    reorderHook = nullptr;
+    checkPending = false;
     for (HWND window : windows) DestroyWindow(window);
     windows.clear();
 }
@@ -86,12 +130,17 @@ inline bool Update(HINSTANCE module, bool visible, bool rebuild = false) {
     if (!visible || rebuild) Hide();
     if (!visible || !windows.empty()) return true;
     WNDCLASSW cls{};
-    cls.lpfnWndProc = DefWindowProcW;
+    cls.lpfnWndProc = WindowProc;
     cls.hInstance = module;
     cls.lpszClassName = ClassName;
     if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     if (EnumDisplayMonitors(nullptr, nullptr, AddMonitor, reinterpret_cast<LPARAM>(module))
-        && !windows.empty()) return true;
+        && !windows.empty()) {
+        // Best effort. Keep the visible glow even if notifications are unavailable.
+        reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr,
+            Reordered, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        return true;
+    }
     Hide();
     return false;
 }
