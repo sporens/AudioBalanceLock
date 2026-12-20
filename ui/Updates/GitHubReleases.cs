@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -47,16 +48,44 @@ internal static class GitHubReleases
         return $"AudioBalanceLock-{architecture}{suffix}.exe";
     }
 
-    internal static async Task<Release?> CheckAsync(CancellationToken cancellation)
-    {
-        if (AssetName == null) return null;
+    internal static Task<Release?> CheckAsync(bool manual, CancellationToken cancellation) =>
+        CheckAsync(GitHub, AppInfo.Version, AssetName ?? throw new InvalidOperationException(
+            "This build does not support automatic updates."), manual, cancellation);
 
-        using var response = await GitHub.GetAsync($"https://api.github.com/repos/{AppInfo.GitHubRepository}/releases/latest",
-            cancellation).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+    internal static async Task<Release?> CheckAsync(HttpClient client, Version current, string assetName,
+        bool manual, CancellationToken cancellation)
+    {
+        try
+        {
+            return await FetchLatestAsync(client, current, assetName, manual, cancellation).ConfigureAwait(false);
+        }
+        catch (Exception error) when (manual && !cancellation.IsCancellationRequested &&
+            (error is InvalidDataException || error is HttpRequestException http &&
+                (http.StatusCode == null || (int)http.StatusCode >= 500)))
+        {
+            // A newly published release can appear before all files are available.
+            // Retry once. Respect authorization and rate-limit responses.
+            await Task.Delay(500, cancellation).ConfigureAwait(false);
+            return await FetchLatestAsync(client, current, assetName, manual, cancellation).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<Release?> FetchLatestAsync(HttpClient client, Version current, string assetName,
+        bool manual, CancellationToken cancellation)
+    {
+        const string latest = $"https://api.github.com/repos/{AppInfo.GitHubRepository}/releases/latest";
+        // Explicit checks get a fresh key even if an intermediary ignores revalidation.
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            manual ? $"{latest}?check={Guid.NewGuid():N}" : latest);
+        if (manual) request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+
+        using var response = await client.SendAsync(request, cancellation).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            throw new InvalidDataException("GitHub did not return a published release. Try again shortly.");
         response.EnsureSuccessStatusCode();
-        using var release = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false));
-        return SelectUpdate(release.RootElement, AppInfo.Version, AssetName);
+        using var release = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation)
+            .ConfigureAwait(false));
+        return SelectUpdate(release.RootElement, current, assetName);
     }
 
     internal static Release? SelectUpdate(JsonElement release, Version current, string assetName)
@@ -64,8 +93,9 @@ internal static class GitHubReleases
         string? tag = release.GetProperty("tag_name").GetString();
         if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean() ||
             tag == null || !tag.StartsWith('v') || !Version.TryParse(tag.AsSpan(1), out var version) ||
-            version.Build < 0 || version.Revision >= 0 || tag != $"v{version}" || version <= current)
-            return null;
+            version.Build < 0 || version.Revision >= 0 || tag != $"v{version}")
+            throw new InvalidDataException("GitHub did not return a valid stable release version.");
+        if (version <= current) return null;
 
         long size = 0;
         bool hasChecksums = false;
@@ -77,7 +107,9 @@ internal static class GitHubReleases
             if (name == "SHA256SUMS.txt") hasChecksums = true;
         }
 
-        if (!hasChecksums || size <= 0 || size > MaxAssetSize) return null;
+        if (!hasChecksums || size <= 0 || size > MaxAssetSize)
+            throw new InvalidDataException($"Version {version} is available, but its download or checksums " +
+                "are unavailable for this edition. Try again later.");
         string downloads = $"{AppInfo.ReleasesUrl}/download/{tag}/";
         return new Release(version, new Uri(downloads + assetName), new Uri(downloads + "SHA256SUMS.txt"), size);
     }

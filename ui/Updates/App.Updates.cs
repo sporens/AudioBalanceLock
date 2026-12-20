@@ -10,7 +10,8 @@ namespace AudioBalanceLock;
 public partial class App
 {
     private readonly CancellationTokenSource updateCancellation = new();
-    private bool checkingForUpdates;
+    private CancellationTokenSource? updateOperation;
+    private bool startupLookup;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -32,23 +33,30 @@ public partial class App
 
     private async Task CheckForUpdatesAsync(Window? owner = null, Action<string>? report = null)
     {
-        if (checkingForUpdates)
+        bool manual = owner != null;
+        if (updateOperation != null && !(manual && startupLookup))
         {
             report?.Invoke("An update check is already in progress.");
             return;
         }
 
-        checkingForUpdates = true;
-        var cancellation = updateCancellation.Token;
+        // A manual check supersedes only a background metadata request.
+        // Never interrupt a confirmation dialog, download or installation.
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(updateCancellation.Token);
+        updateOperation?.Cancel();
+        updateOperation = operation;
+        startupLookup = !manual;
+        var cancellation = operation.Token;
         bool preparingUpdate = false;
         try
         {
             report?.Invoke("Checking for updates…");
-            var release = await GitHubReleases.CheckAsync(cancellation);
+            var release = await GitHubReleases.CheckAsync(manual, cancellation);
             if (cancellation.IsCancellationRequested || restartRequested || owner is { IsVisible: false }) return;
+            startupLookup = false;
             if (release == null)
             {
-                report?.Invoke("No newer compatible release was found.");
+                report?.Invoke($"Version {AppInfo.Version} is up to date.");
                 return;
             }
             if (showingBalanceError)
@@ -77,8 +85,8 @@ public partial class App
         }
         catch (Exception error)
         {
-            installingUpdate = false;
             if (cancellation.IsCancellationRequested) return;
+            installingUpdate = false;
             string message = preparingUpdate ? "Could not prepare the update." : "Could not check GitHub for updates.";
             if (preparingUpdate && (owner == null || !owner.IsVisible))
                 UpdateInteraction.ShowError($"{message}\n\n{error.Message}");
@@ -90,7 +98,11 @@ public partial class App
         }
         finally
         {
-            checkingForUpdates = false;
+            if (updateOperation == operation)
+            {
+                updateOperation = null;
+                startupLookup = false;
+            }
         }
     }
 }

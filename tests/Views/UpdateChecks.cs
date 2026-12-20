@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -30,9 +33,9 @@ namespace AudioBalanceLock
             var current = new Version(1, 7, 13);
             var next = GitHubReleases.SelectUpdate(release.RootElement, current, asset);
             if (next?.Version != new Version(1, 8, 0) ||
-                GitHubReleases.SelectUpdate(release.RootElement, next.Version, asset) != null ||
-                GitHubReleases.SelectUpdate(release.RootElement, current, "AudioBalanceLock-arm64.exe") != null)
+                GitHubReleases.SelectUpdate(release.RootElement, next.Version, asset) != null)
                 throw new Exception("Incorrect update selection.");
+            CheckReleaseRequests(release.RootElement.GetRawText(), current, asset);
 
             string path = Path.GetTempFileName();
             try
@@ -61,6 +64,78 @@ namespace AudioBalanceLock
             CheckFileContention();
             CheckStartupConfirmation();
             Console.WriteLine("Offline update checks passed.");
+        }
+
+        private sealed class ReleaseHandler(params (HttpStatusCode Status, string Json)[] replies) : HttpMessageHandler
+        {
+            internal int Requests { get; private set; }
+            private string? previousQuery;
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                var uri = request.RequestUri!;
+                if (uri.GetLeftPart(UriPartial.Path) != $"https://api.github.com/repos/{AppInfo.GitHubRepository}/releases/latest")
+                    throw new Exception("Incorrect release endpoint.");
+                if (uri.Query.Length == 0 || uri.Query == previousQuery || request.Headers.CacheControl?.NoCache != true)
+                    throw new Exception("Manual check reused a cache key or omitted revalidation.");
+                previousQuery = uri.Query;
+                var reply = replies[Requests++];
+                return Task.FromResult(new HttpResponseMessage(reply.Status) { Content = new StringContent(reply.Json) });
+            }
+        }
+
+        private static void CheckReleaseRequests(string json, Version current, string asset)
+        {
+            GitHubReleases.Release? Check(ReleaseHandler handler)
+            {
+                using var client = new HttpClient(handler);
+                return GitHubReleases.CheckAsync(client, current, asset, true, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+            }
+
+            var complete = (HttpStatusCode.OK, json);
+            var missing = (HttpStatusCode.NotFound, "");
+            var incomplete = (HttpStatusCode.OK, json.Replace("SHA256SUMS.txt", "other.txt"));
+            foreach (var temporary in new[] { missing, incomplete, (HttpStatusCode.ServiceUnavailable, "") })
+            {
+                var handler = new ReleaseHandler(temporary, complete);
+                if (Check(handler)?.Version != new Version(1, 8, 0) || handler.Requests != 2)
+                    throw new Exception("Manual check did not recover from a temporary release error.");
+            }
+
+            foreach (var invalid in new[] { missing, incomplete, (HttpStatusCode.OK, json.Replace(asset, "other.exe")) })
+            {
+                var handler = new ReleaseHandler(invalid, invalid);
+                try
+                {
+                    Check(handler);
+                    throw new Exception("An unavailable update was reported as up to date.");
+                }
+                catch (InvalidDataException) when (handler.Requests == 2) { }
+            }
+
+            var cancelled = new ReleaseHandler(missing, complete);
+            using (var client = new HttpClient(cancelled))
+            using (var stop = new CancellationTokenSource())
+            {
+                var task = GitHubReleases.CheckAsync(client, current, asset, true, stop.Token);
+                stop.Cancel();
+                try
+                {
+                    task.GetAwaiter().GetResult();
+                    throw new Exception("A cancelled check continued.");
+                }
+                catch (OperationCanceledException) when (cancelled.Requests == 1) { }
+            }
+
+            var limited = new ReleaseHandler((HttpStatusCode.TooManyRequests, ""));
+            try
+            {
+                Check(limited);
+                throw new Exception("A rate limit was ignored.");
+            }
+            catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests &&
+                                                      limited.Requests == 1) { }
         }
 
         private static void CheckStartupConfirmation()
