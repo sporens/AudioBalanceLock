@@ -199,6 +199,10 @@ internal sealed class MicRing : DispatcherObject
         }
         var targets = new MicTargets();
         Rect taskbar = bar.Current.BoundingRectangle;
+        if (taskbar.IsEmpty) return targets;
+        // Explorer can round the button and its parent to different physical
+        // pixels on scaled displays. Still exclude overflow and off-screen items.
+        taskbar.Inflate(1, 1);
         foreach (AutomationElement button in buttons)
         {
             var info = button.Cached;
@@ -279,16 +283,24 @@ internal sealed class MicRing : DispatcherObject
 
         private void Watch()
         {
+            // Explorer can create the privacy button after the audio notification,
+            // or invalidate its UIA tree while we subscribe. Give the layout a
+            // bounded chance to settle, then go back to waiting for events.
+            var retry = new MicLookupRetry();
+            int delay = Timeout.Infinite;
             try
             {
-                while (changed.WaitOne() && !stopped)
+                while (!stopped)
                 {
+                    if (!changed.WaitOne(delay)) retry.OnTimeout();
+                    if (stopped) break;
                     MicTargets targets = default;
                     try
                     {
                         nint hwnd = FindWindowW("Shell_TrayWnd", null);
                         if (hwnd != handle || bar == null)
                         {
+                            if (hwnd != handle) retry = default;
                             Detach();
                             handle = hwnd;
                             if (hwnd != 0)
@@ -316,6 +328,7 @@ internal sealed class MicRing : DispatcherObject
                         Trace.TraceWarning("Taskbar unavailable: {0}", e.Message);
                         Detach();
                     }
+                    delay = retry.AfterLookup(bar != null, targets);
                     if (!stopped && !ring.Dispatcher.HasShutdownStarted)
                         ring.Dispatcher.BeginInvoke(new Action(() =>
                         {

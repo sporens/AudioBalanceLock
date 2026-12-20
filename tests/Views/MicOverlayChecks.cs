@@ -28,8 +28,35 @@ internal static partial class Program
         }
 
         NativeTray.OverlayState = 3;
+        var retry = new MicLookupRetry();
+        void CheckSettling(MicTargets snapshot)
+        {
+            foreach (int delay in new[] { 100, 350, 900 })
+            {
+                if (retry.AfterLookup(true, snapshot) != delay || retry.AfterLookup(true, snapshot) != delay)
+                    throw new Exception("Layout bursts consumed the taskbar retry.");
+                retry.OnTimeout();
+            }
+            if (retry.AfterLookup(true, snapshot) != System.Threading.Timeout.Infinite)
+                throw new Exception("Stable taskbar continued polling.");
+        }
+        CheckSettling(default);
+        if (retry.AfterLookup(false, default) != 100)
+            throw new Exception("Lost subscription did not trigger recovery.");
+        var startup = new MicTargets();
+        startup.Add(MicTarget.Call, call);
+        CheckSettling(startup);
+        var adjacent = new Rect(privacy.Left - 1, privacy.Top, privacy.Width, privacy.Height);
+        startup.Add(MicTarget.Privacy, adjacent);
+        CheckSettling(startup);
+        Verify(startup, call, adjacent);
+
         var targets = new MicTargets();
+        Verify(targets, Rect.Empty, Rect.Empty);
+        var glyph = new Rect(privacy.Left + 8, privacy.Top + 16, 16, 16);
+        targets.Add(MicTarget.Privacy, glyph);
         targets.Add(MicTarget.Privacy, privacy);
+        targets.Add(MicTarget.Privacy, glyph);
         Verify(targets, privacy, Rect.Empty);
         targets.Add(MicTarget.Call, privacy);
         Verify(targets, privacy, Rect.Empty);

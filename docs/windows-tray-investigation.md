@@ -41,4 +41,6 @@ These measurements cover stable positions during an ordinary microphone session.
 
 Windows can replace the privacy button with a call button in the same rectangle, or expose two distinct microphone controls. The app evaluates each kind separately. It prefers the call control for overlapping rectangles and preserves separate hit targets for adjacent buttons. A camera or location label disqualifies that control. The app does not change the call application's own mute state.
 
+During call setup the watcher rechecks the taskbar after 100, 350 and 900 ms in succession. A change in which buttons are present restarts that sequence so the second control can appear without another layout event. A lost subscription also triggers recovery. Once the layout settles the watcher waits for events. Nested glyphs count as part of the same button, and adjacent buttons can overlap by one physical pixel due to display scaling.
+
 The Windows view tests use synthetic button coordinates and real offscreen WPF windows. They check one shared slot, two adjacent slots, duplicate and ambiguous controls, the call-to-privacy handoff, and left and right mouse events on both overlays. The live position measurements above were made with the single-button handoff before adding the second window. A live Teams call has not been tested.

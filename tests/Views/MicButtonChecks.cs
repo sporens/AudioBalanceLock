@@ -17,6 +17,7 @@ internal static class MicButtonChecks
         Check(MicTarget.Privacy, "Privacy");
         Check(MicTarget.Privacy, "Microphone in use");
         // The Windows 11 ARM64 privacy button uses AccentText.
+        Check(MicTarget.Privacy, "Privacy Microphone in use by:\nABLTrayProbe", className: "SystemTray.AccentText");
         Check(MicTarget.Privacy, "Privacy", "Microphone in use", className: "SystemTray.AccentText");
         Check(MicTarget.None, "Privacy", "Camera and microphone in use", className: "SystemTray.AccentText");
         Check(MicTarget.Call, "Mute your microphone", id: "");
