@@ -66,7 +66,7 @@ For a subtler effect, exit the app and change `windowPanStrength=75` in `bal.txt
 - **Mute** remembers which inputs were live. While muted, the app also mutes devices as Windows connects or reactivates them.
 - **Unmute** restores the connected inputs that were live and leaves previously muted inputs alone. A device that reconnects during the same mute cycle keeps its original state. If all previously live inputs are disconnected, reconnect one before unmuting.
 - The app keeps this history in memory until unmute, a scope change, or exit. If every microphone starts muted and there is no history of a live input, an explicit unmute opens only the Windows default input.
-- Turning the setting off leaves other inputs in their current state. **Default-only mode** follows the Windows default multimedia recording device. Switching while unmuted can unmute the new default. Apps using another device are outside this scope.
+- Turning the setting off leaves other inputs in their current state. **Default-only mode** follows the Windows default multimedia recording device. Apps using another device are outside this scope.
 
 | Tray appearance | Meaning |
 | --- | --- |
@@ -77,7 +77,9 @@ For a subtler effect, exit the app and change `windowPanStrength=75` in `bal.txt
 
 ### How mute protection works
 
-With auto-mute off, the app reads the current mute states at startup. If any monitored input is live, the tray shows an unslashed microphone. A new external mute on a monitored input engages the mute lock across the selected scope. When Windows reports an outside unmute, Audio Balance Lock reapplies mute. Use the tray, the global shortcut, or **Unmute** in the prompt to release the lock.
+**Unmute** releases the mute lock. While the lock is off, switching or reconnecting microphones leaves each device’s mute state alone, even during a call. The tray shows the actual mute state, so a newly selected microphone can show a slash without engaging the lock. Starting capture later does not automatically unmute it.
+
+With auto-mute off, the app reads the current mute states at startup. If any monitored input is live, the tray shows an unslashed microphone. A new external mute on a monitored input engages the mute lock across the selected scope. While the lock is on, Audio Balance Lock corrects outside unmute attempts. Use the tray, the global shortcut, or **Unmute** in the prompt to release the lock.
 
 **A software mute lock cannot guarantee silence.** Audio can pass in the interval between an outside unmute and the notification that lets the app restore mute. The app cannot detect capture requests that Windows blocks before a session starts.
 

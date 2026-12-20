@@ -49,7 +49,9 @@ public:
     template<class Devices>
     bool Apply(const Devices& list, bool incomplete, bool all, const std::wstring& defaultId,
                int target, bool release) {
-        if (target < 0 || (all && !target && !release)) return true;
+        // An unlocked state never writes to a device. Only a fresh user command
+        // may restore microphones, in both default-only and all-input modes.
+        if (target < 0 || (!target && !release)) return true;
         // At startup Windows may already have every input muted. With no
         // previous live input, explicit consent opens only the default.
         const bool fallback = all && release && !HasLiveInput();

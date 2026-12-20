@@ -37,6 +37,21 @@ void CheckMicrophones() {
     auto apply = [&](int target, bool release = false) {
         return group.Apply(devices, false, true, laptop.deviceId, target, release);
     };
+    // Rebinding, capture changes and reconnecting must never replay an unmute.
+    for (bool all : {false, true}) {
+        TestMic replacement{L"replacement", 1};
+        std::vector<TestMic*> inputs{&replacement};
+        for (int observed : {1, 1, -1, 0, 1}) {
+            replacement.mute = observed;
+            assert(group.Apply(inputs, false, all, replacement.deviceId, 0, false));
+            assert(replacement.writes == 0 && replacement.mute == observed);
+        }
+        assert(group.Apply(inputs, false, all, replacement.deviceId, 0, true));
+        assert(replacement.writes == 1 && replacement.mute == 0);
+        assert(group.Apply(inputs, false, all, replacement.deviceId, 1, false));
+        assert(replacement.writes == 2 && replacement.mute == 1);
+        group.Clear();
+    }
     assert(state() == 0 && apply(0) && webcam.mute == 1);
     assert(apply(1) && state() == 1);
     devices = {&webcam, &headset};

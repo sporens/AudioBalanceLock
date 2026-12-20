@@ -175,43 +175,37 @@ std::atomic<bool> playbackPending{false};
 std::atomic<bool> autoMute{false};
 std::atomic<bool> allMicrophones{false};
 
-// The first readable microphone provides the baseline. Only a different
-// endpoint inherits an unmuted target over its existing muted state.
+// The first readable state seeds the lock. Once released, merely observing a
+// muted input (including after a device switch) must not engage the lock.
 struct MasterMute {
     int target = -1;
 
-    constexpr void Observe(int actual, bool switched, bool externalMute, bool idleMute) {
-        if (externalMute || idleMute || (actual == 1 && !switched))
-            target = 1;
-        else if (target < 0)
-            target = actual;
-    }
-
-    constexpr bool NeedsWrite(int actual) const {
-        return target >= 0 && actual >= 0 && target != actual;
+    constexpr void Observe(int actual, bool externalMute, bool idleMute) {
+        if (externalMute || idleMute) target = 1;
+        else if (target < 0) target = actual;
     }
 };
 
 static_assert([] {
     MasterMute state;
-    state.Observe(0, false, false, false);
+    state.Observe(0, false, false);
+    state.Observe(-1, false, false); // Disconnect.
+    state.Observe(1, false, false);  // The replacement is already muted.
+    state.Observe(1, false, false);  // Capture starts later.
     if (state.target != 0) return false;
-    state.Observe(1, true, false, false);
-    if (!state.NeedsWrite(1)) return false; // Different mic inherits unmuted.
-    state.Observe(1, false, false, false);
-    if (state.NeedsWrite(1)) return false; // External mute wins.
-    state.Observe(0, false, false, false);
-    if (!state.NeedsWrite(0)) return false; // External unmute is corrected.
-    state.Observe(-1, false, false, false);
-    state.Observe(0, true, false, false);
-    return state.NeedsWrite(0) && !state.NeedsWrite(-1);
+    state.Observe(0, false, false);  // A live device stays live.
+    if (state.target != 0) return false;
+    state.Observe(1, true, false);   // An explicit external mute engages protection.
+    state.Observe(0, false, false);
+    return state.target == 1;
 }());
 static_assert([] {
-    MasterMute rapid{0}, idle{0}, startup{1};
-    rapid.Observe(0, false, true, false);
-    idle.Observe(0, false, false, true);
-    startup.Observe(0, false, false, false);
-    return rapid.NeedsWrite(0) && idle.NeedsWrite(0) && startup.NeedsWrite(0);
+    MasterMute rapid{0}, idle{0}, startup{1}, initiallyMuted;
+    rapid.Observe(0, true, false);
+    idle.Observe(0, false, true);
+    startup.Observe(0, false, false);
+    initiallyMuted.Observe(1, false, false);
+    return rapid.target == 1 && idle.target == 1 && startup.target == 1 && initiallyMuted.target == 1;
 }());
 
 // Reserve the high bit of the prompt token for the reason (see MicPrompt).
@@ -555,7 +549,6 @@ bool Watch(HWND window, Listener& events) {
             if (multiple != inputs.all) {
                 inputs.group.Clear();
                 lastInput.clear();
-                if (master.target != 1) master.target = -1;
             }
             inputs.Bind(*devices, multiple);
             bool missing = inputs.incomplete;
@@ -584,7 +577,7 @@ bool Watch(HWND window, Listener& events) {
                                   && capture == Capture::Idle;
             if (switched) lastAttempt = 0;
             const bool attempt = outsideUnmute && (master.target == 1 || outsideMute);
-            master.Observe(mute, switched, outsideMute, idleMute);
+            master.Observe(mute, outsideMute, idleMute);
             bool release = false;
             // Invalidate consent on a capture boundary, but not on repeated
             // attempts that are about to be corrected on this same endpoint.
