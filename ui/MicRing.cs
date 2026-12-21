@@ -20,6 +20,7 @@ internal sealed class MicRing : DispatcherObject
     private Overlay? secondary;
     private int displayedState = -1;
     private bool enabled;
+    private bool captured;
     private TaskbarWatch? watch;
 
     internal MicRing() => primary.Closed += (_, _) => watch?.Stop();
@@ -141,7 +142,7 @@ internal sealed class MicRing : DispatcherObject
             NativeTray.SetMicDecorated(false);
             primary.Hide();
         }
-        // A delayed Windows privacy button has gone away. No idle monitoring.
+        captured = false;
         if (NativeTray.MicOverlayState() < 0) StopWatching();
     }
 
@@ -149,13 +150,17 @@ internal sealed class MicRing : DispatcherObject
     {
         try
         {
-            var (bounds, extra) = targets.Resolve();
             int state = NativeTray.MicOverlayState();
-            if (bounds.IsEmpty || state < 0)
+            // Before capture only a call button qualifies. After capture keep
+            // covering the lingering privacy button until Explorer removes it.
+            bool active = state >= 2;
+            var (bounds, extra) = targets.Resolve(includePrivacy: active || captured);
+            if (state < 0 || bounds.IsEmpty)
             {
                 RestoreIcon();
                 return;
             }
+            captured = active || (captured && targets.Buttons.Privacy);
             UpdateIcon(state);
             // Explorer's button includes padding. Match the tray glyph at the taskbar DPI.
             const int smallIconWidth = 49; // SM_CXSMICON

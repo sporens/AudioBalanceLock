@@ -33,10 +33,10 @@ internal struct MicTargets
     internal readonly (bool Privacy, bool Call) Buttons =>
         (privacy.HasValue && !ambiguousPrivacy, call.HasValue && !ambiguousCall);
 
-    internal readonly (Rect Primary, Rect Secondary) Resolve()
+    internal readonly (Rect Primary, Rect Secondary) Resolve(bool includePrivacy = true)
     {
         Rect first = ambiguousCall ? Rect.Empty : call ?? Rect.Empty;
-        Rect second = ambiguousPrivacy ? Rect.Empty : privacy ?? Rect.Empty;
+        Rect second = !includePrivacy || ambiguousPrivacy ? Rect.Empty : privacy ?? Rect.Empty;
         if (first.IsEmpty) return (second, Rect.Empty);
         // Adjacent buttons can overlap by a physical pixel after DPI rounding.
         Rect overlap = Rect.Intersect(first, second);

@@ -27,6 +27,18 @@ internal static partial class Program
                 throw new Exception("Incorrect number of microphone overlays or tray visibility.");
         }
 
+        NativeTray.OverlayState = 1;
+        var ringing = new MicTargets();
+        ringing.Add(MicTarget.Privacy, privacy);
+        ring.ApplyTargets(ringing);
+        if (NativeTray.Decorated) throw new Exception("Idle privacy button covered before capture.");
+        ringing.Add(MicTarget.Call, call);
+        ring.ApplyTargets(ringing);
+        if (!NativeTray.Decorated || Overlays().Count(w => w.IsVisible) != 1)
+            throw new Exception("Muted call before capture should cover only the call button.");
+        NativeTray.OverlayState = 2;
+        Verify(ringing, call, privacy);
+        Verify(default, Rect.Empty, Rect.Empty);
         NativeTray.OverlayState = 3;
         var retry = new MicLookupRetry();
         void CheckSettling(MicTargets snapshot)

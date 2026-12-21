@@ -1373,25 +1373,21 @@ void RefreshMuteGlow(bool rebuild = false) {
         Warn(L"Mute glow unavailable", L"Windows could not display the red glow during muted recording.");
 }
 
-// Windows can keep its privacy button after the last capture session ends.
-// Stay on that same button until Explorer removes it. Never start an idle
-// overlay from a generic privacy notification.
-constexpr int OverlayState(TrayIcons icons, Capture capture, int mute, bool decorated) {
-    if (mute < 0) return -1;
-    if (capture == Capture::Active) return 2 | mute;
-    return decorated && capture == Capture::Idle && icons != TrayIcons::Speaker ? mute : -1;
+// A call control can appear before capture. The watcher decides which
+// taskbar controls are eligible while idle.
+constexpr int OverlayState(Capture capture, int mute) {
+    if (mute < 0 || capture == Capture::Unknown) return -1;
+    return capture == Capture::Active ? 2 | mute : mute;
 }
-static_assert(OverlayState(TrayIcons::Both, Capture::Idle, 0, false) == -1);
-static_assert(OverlayState(TrayIcons::Both, Capture::Active, 0, false) == 2);
-static_assert(OverlayState(TrayIcons::Both, Capture::Idle, 0, true) == 0);
-static_assert(OverlayState(TrayIcons::Microphone, Capture::Idle, 1, true) == 1);
-static_assert(OverlayState(TrayIcons::Speaker, Capture::Idle, 0, true) == -1);
-static_assert(OverlayState(TrayIcons::Speaker, Capture::Active, 1, false) == 3);
-static_assert(OverlayState(TrayIcons::Both, Capture::Unknown, 0, true) == -1);
-static_assert(OverlayState(TrayIcons::Both, Capture::Active, -1, true) == -1);
+static_assert(OverlayState(Capture::Idle, 0) == 0);
+static_assert(OverlayState(Capture::Idle, 1) == 1);
+static_assert(OverlayState(Capture::Active, 0) == 2);
+static_assert(OverlayState(Capture::Active, 1) == 3);
+static_assert(OverlayState(Capture::Unknown, 0) == -1);
+static_assert(OverlayState(Capture::Active, -1) == -1);
 
 BALANCE_EXPORT int MicOverlayState() {
-    return OverlayState(g_settings.tray.icons, g_capture, g_micState, g_micDecorated);
+    return OverlayState(g_capture, g_micState);
 }
 
 void UpdateMicState(Capture capture, int state, bool unconfirmed = false) {
